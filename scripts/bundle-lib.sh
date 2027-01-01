@@ -26,30 +26,36 @@ kst_prop() { sed -n "s/^$2=//p" "$1/module.prop"; }
 kst_verify_bundle() (
   root=$1
   [ -d "$root" ] && [ ! -L "$root" ] && [ -f "$root/bundle.sha256" ] || exit 1
-  [ -z "$(find "$root" -type l -print)" ] || { kst_error symlink-bundle; exit 1; }
-  kst_awk '
+  cd "$root" || exit 1
+  # Reject links, special files and ambiguous names before reading one path per line.
+  invalid=$(find . ! -type d ! -type f -o -name '*[!A-Za-z0-9_.-]*') || exit 1
+  [ -z "$invalid" ] || { kst_error invalid-bundle-entry; exit 1; }
+  files=$(find . -type f) || exit 1
+  printf '%s\n' "$files" | kst_awk '
+    FILENAME == "-" {
+      path=substr($0,3)
+      if (!(path in seen) && path !~ /^(bundle\.sha256|customize\.sh|disable|remove|update)$/) {
+        print "Undeclared bundle file: " path; exit 1
+      }
+      next
+    }
     length($1) != 64 || $1 ~ /[^0-9a-f]/ || NF != 2 { exit 1 }
     $0 != $1 "  " $2 { exit 1 }
     $2 !~ /^[A-Za-z0-9_-][A-Za-z0-9_.\/-]*$/ || $2 ~ /(^|\/)\.\.?($|\/)|\/\/|\/$/ { exit 1 }
     $2 == "bundle.sha256" || $2 == "disable" || $2 == "remove" || $2 == "update" { exit 1 }
     seen[$2]++ { exit 1 }
-    END { if (NR == 0) exit 1 }
-  ' "$root/bundle.sha256" || { kst_error invalid-bundle-manifest; exit 1; }
-  for required in module.prop engine-version control.sh bin/tailscale bin/tailscaled \
-    scripts/bundle-lib.sh scripts/runtime-control.sh scripts/activate-runtime.sh scripts/hot-finalize.sh \
-    tailscale/scripts/common.sh tailscale/scripts/tailscale-service; do
-    grep -q "  $required\$" "$root/bundle.sha256" || { kst_error incomplete-bundle; exit 1; }
-  done
-  [ "$(kst_prop "$root" id)" = tailscale-ksu ] || { kst_error wrong-module-id; exit 1; }
-  code=$(kst_prop "$root" versionCode)
+    END {
+      split("module.prop engine-version control.sh bin/tailscale bin/tailscaled " \
+            "scripts/bundle-lib.sh scripts/runtime-control.sh scripts/activate-runtime.sh scripts/hot-finalize.sh " \
+            "tailscale/scripts/common.sh tailscale/scripts/tailscale-service", required)
+      for (i in required) if (!(required[i] in seen)) { print "Missing bundle file: " required[i]; exit 1 }
+    }
+  ' bundle.sha256 - >&2 || { kst_error invalid-bundle-manifest; exit 1; }
+  [ "$(kst_prop . id)" = tailscale-ksu ] || { kst_error wrong-module-id; exit 1; }
+  code=$(kst_prop . versionCode)
   case "$code" in ''|*[!0-9]*|0*) kst_error invalid-version-code; exit 1 ;; esac
   [ "${#code}" -le 10 ] && [ "$code" -le 2147483647 ] || exit 1
-  (cd "$root" && sha256sum -c bundle.sha256 >/dev/null 2>&1) || { kst_error bundle-hash-mismatch; exit 1; }
-  find "$root" -type f | while IFS= read -r file; do
-    relative=${file#"$root/"}
-    case "$relative" in bundle.sha256|customize.sh|disable|remove|update) continue ;; esac
-    grep -Fqx "$(sha256sum "$file" | cut -d ' ' -f 1)  $relative" "$root/bundle.sha256" || exit 1
-  done || { kst_error undeclared-bundle-file; exit 1; }
+  sha256sum -c bundle.sha256 >/dev/null 2>&1 || { kst_error bundle-hash-mismatch; exit 1; }
 )
 
 kst_current() (

@@ -7,6 +7,8 @@ v2.1.6 (unreleased)
 - Report unknown native network health when route checks lack usable peer
   addresses. Reject malformed loopback ports in listener and proxy settings.
 - Reject engine downloads if either executable fails its version check.
+- Check each file once per installation verification pass. Reject incomplete
+  file listings and packages missing required runtime or dashboard files.
 
 v2.1.5 (unreleased)
 

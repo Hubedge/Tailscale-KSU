@@ -33,11 +33,16 @@ def source_entries() -> dict[str, bytes]:
         "META-INF/com/google/android/update-binary": b"#!/sbin/sh\nexit 0\n",
         "META-INF/com/google/android/updater-script": b"#MAGISK\n",
         "webroot/index.html": b"<!doctype html><title>Tailscale</title>\n",
+        "webroot/assets/app.js": b"// Test dashboard\n",
+        "webroot/assets/index.css": b"body {}\n",
         "webroot/licenses/Apache-2.0.txt": b"Apache License 2.0 fixture\n",
         "webroot/licenses/Lucide.txt": b"Lucide license fixture\n",
         "tailscale/config/module.conf": b"MODE=native\n",
-        "tailscale/scripts/common.sh": b"#!/system/bin/sh\nexit 0\n",
-        "tailscale/scripts/tailscale-service": b"#!/system/bin/sh\nexit 0\n",
+        "tailscale/config/hev-socks5-tunnel.yaml": b"tunnel: {}\n",
+        **{
+            path.relative_to(ROOT).as_posix(): path.read_bytes()
+            for path in (ROOT / "tailscale/scripts").iterdir() if path.is_file()
+        },
         "files/VERSION.txt": b"v1.2.3\n",
         "files/tailscale-arm": b"arm-cli",
         "files/tailscaled-arm": b"arm-daemon",

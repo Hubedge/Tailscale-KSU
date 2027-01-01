@@ -147,6 +147,20 @@ class TestInstallLifecycle:
         (self.module / "bin/injected").write_text("extra")
         self.run_control("boot", ok=False)
 
+    def test_required_bundle_paths_are_literal(self):
+        script = self.module / "scripts/hot-finalize.sh"
+        script.rename(script.with_name("hot-finalizeXsh"))
+        write_bundle_manifest(self.module)
+        self.run_control("boot", ok=False)
+        assert not (self.state / "current").exists()
+
+    def test_incomplete_bundle_listing_cannot_pass_verification(self):
+        result = subprocess.run(
+            ["sh", "-c", '. "$MODDIR/scripts/bundle-lib.sh"; find() { return 1; }; kst_verify_bundle "$MODDIR"'],
+            env=self.env, check=False, timeout=5,
+        )
+        assert result.returncode != 0
+
     def test_manager_disable_is_respected(self):
         (self.module / "disable").touch()
         self.run_control("boot")

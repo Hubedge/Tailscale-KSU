@@ -1,4 +1,5 @@
 import hashlib
+import runpy
 import struct
 import subprocess
 import sys
@@ -17,7 +18,8 @@ VERIFIER = ROOT / "scripts" / "verify-package.py"
 def with_manifest(entries: dict[str, bytes]) -> dict[str, bytes]:
     result = dict(entries)
     lines = []
-    for name in sorted(path for path in entries if path.startswith("files/")):
+    result.pop("files/manifest.sha256", None)
+    for name in sorted(path for path in result if path.startswith("files/")):
         digest = hashlib.sha256(entries[name]).hexdigest()
         lines.append(f"{digest}  {name}")
     result["files/manifest.sha256"] = ("\n".join(lines) + "\n").encode()
@@ -54,29 +56,16 @@ def good_entries() -> dict[str, bytes]:
 
 
 def write_zip(path: Path, entries: dict[str, bytes]) -> None:
-    executable = {
-        "customize.sh",
-        "action.sh",
-        "META-INF/com/google/android/update-binary",
-        "service.sh",
-        "uninstall.sh",
-        "tailscale/scripts/tailscale-service",
-    }
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for name, content in entries.items():
             info = zipfile.ZipInfo(name)
             info.create_system = 3
-            mode = (
-                0o755
-                if name in executable
-                or name in {"control.sh", "tailscale.sh"}
-                or name.startswith("scripts/")
-                or name.startswith("tailscale/scripts/")
-                or name.startswith("files/tailscale")
-                or name.startswith("files/hev-socks5-tunnel-")
-                else 0o644
+            executable = (
+                name.endswith(".sh")
+                or name == "META-INF/com/google/android/update-binary"
+                or name.startswith(("tailscale/scripts/", "files/tailscale", "files/hev-socks5-tunnel-"))
             )
-            info.external_attr = (0o100000 | mode) << 16
+            info.external_attr = (0o100755 if executable else 0o100644) << 16
             archive.writestr(info, content)
 
 
@@ -113,6 +102,23 @@ class TestPackageVerifier:
 
         assert result.returncode == 0, result.stderr
         assert result.stdout == f"OK: {archive} (all)\n"
+
+    def test_reads_each_entry_once(self, monkeypatch) -> None:
+        archive = self.root / "module.zip"
+        entries = good_entries()
+        write_zip(archive, entries)
+        opened = []
+        original = zipfile.ZipFile.open
+
+        def record_open(*args, **kwargs):
+            stream = original(*args, **kwargs)
+            opened.append(stream.name)
+            return stream
+
+        monkeypatch.setattr(zipfile.ZipFile, "open", record_open)
+        monkeypatch.syspath_prepend(str(VERIFIER.parent))
+        runpy.run_path(str(VERIFIER))["verify"](archive, "all")
+        assert sorted(opened) == sorted(entries)
 
     def test_rejects_oversized_archive(self) -> None:
         archive = self.root / "module.zip"
@@ -206,43 +212,27 @@ class TestPackageVerifier:
         assert result.returncode != 0, result.stdout
         assert "duplicate ZIP entry" in result.stderr
 
-    def test_rejects_missing_module_metadata(self) -> None:
-        entries = good_entries()
-        entries.pop("module.prop")
-        self.assert_rejected(entries, "missing required entry: module.prop")
+    @pytest.mark.parametrize("name", [
+        "module.prop", "action.sh", "skip_mount", "scripts/service-entry.sh",
+        "META-INF/com/google/android/update-binary", "webroot/index.html",
+        "webroot/assets/app.js", "webroot/assets/index.css", "tailscale/config/hev-socks5-tunnel.yaml",
+        "webroot/licenses/Lucide.txt", "LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt",
+        "tailscale/scripts/common.sh", "tailscale/scripts/engine-lib.sh",
+    ])
+    def test_rejects_missing_entry_even_with_matching_manifests(self, name: str) -> None:
+        entries = source_entries()
+        del entries[name]
+        self.assert_rejected(with_bundles(entries), f"missing required entry: {name}")
 
-    def test_rejects_missing_installer_entrypoint(self) -> None:
-        entries = good_entries()
-        entries.pop("META-INF/com/google/android/update-binary")
-        self.assert_rejected(
-            entries,
-            "missing required entry: META-INF/com/google/android/update-binary",
-        )
-
-    def test_rejects_invalid_module_id(self) -> None:
-        entries = good_entries()
-        entries["module.prop"] = entries["module.prop"].replace(
-            b"id=tailscale-ksu", b"id=wrong-module"
-        )
-        self.assert_rejected(entries, "unexpected module id")
-
-    def test_rejects_missing_webui_entry(self) -> None:
-        entries = good_entries()
-        entries.pop("webroot/index.html")
-        self.assert_rejected(entries, "missing required entry: webroot/index.html")
-
-    def test_rejects_missing_webui_license(self) -> None:
-        entries = good_entries()
-        entries.pop("webroot/licenses/Lucide.txt")
-        self.assert_rejected(
-            entries, "missing required entry: webroot/licenses/Lucide.txt"
-        )
-
-    @pytest.mark.parametrize("name", ["LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"])
-    def test_rejects_missing_license_notice(self, name: str) -> None:
-        entries = good_entries()
-        entries.pop(name)
-        self.assert_rejected(entries, f"missing required entry: {name}")
+    @pytest.mark.parametrize(("old", "new", "error"), [
+        (b"id=tailscale-ksu", b"id=wrong-module", "unexpected module id"),
+        (b"id=", b"id=tailscale-ksu\nid=", "duplicate module.prop field: id"),
+        (b"versionCode=", b"versionCode=0", "versionCode"),
+    ])
+    def test_rejects_invalid_module_metadata(self, old, new, error) -> None:
+        entries = source_entries()
+        entries["module.prop"] = entries["module.prop"].replace(old, new)
+        self.assert_rejected(with_bundles(entries), error)
 
     def test_rejects_crlf_shell_script(self) -> None:
         entries = good_entries()
@@ -284,6 +274,11 @@ class TestPackageVerifier:
         entries["files/tailscale-arm64"] = b"modified"
         self.assert_rejected(entries, "SHA-256 mismatch: files/tailscale-arm64")
 
+    def test_rejects_changed_payload_even_with_matching_outer_manifest(self) -> None:
+        entries = good_entries()
+        entries["files/tailscale-arm64"] = b"modified"
+        self.assert_rejected(with_manifest(entries), "installed bundle manifest mismatch: arm64")
+
     def test_rejects_changed_installed_script(self) -> None:
         entries = good_entries()
         entries["control.sh"] += b"# changed\n"
@@ -298,6 +293,11 @@ class TestPackageVerifier:
         entries = good_entries()
         entries["."] = b"bad"
         self.assert_rejected(entries, "unsafe ZIP path")
+
+    def test_rejects_missing_installed_manifest_even_with_matching_outer_manifest(self) -> None:
+        entries = good_entries()
+        del entries["files/bundle-arm64.sha256"]
+        self.assert_rejected(with_manifest(entries), "missing installed bundle manifest: arm64")
 
     def test_rejects_full_package_missing_architecture(self) -> None:
         self.assert_rejected(

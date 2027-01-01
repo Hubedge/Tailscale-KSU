@@ -4,6 +4,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from tests.support.package import BUILDER, build, make_source, prepare_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -11,6 +13,27 @@ VERIFIER = ROOT / "scripts" / "verify-package.py"
 
 
 class TestReleaseBuilder:
+    @pytest.mark.parametrize("name", ["tailscale/scripts/common.sh", "webroot/assets/app.js"])
+    def test_rejects_incomplete_runtime_before_packaging(self, tmp_path, name) -> None:
+        source = tmp_path / "source"
+        make_source(source)
+        (source / name).unlink()
+        output = tmp_path / "packages"
+
+        result = build(source, output)
+
+        assert result.returncode != 0
+        assert name in result.stderr
+        assert not output.exists()
+
+    def test_rejects_unrepresentable_manifest_path_before_packaging(self, tmp_path) -> None:
+        source = tmp_path / "source"
+        make_source(source)
+        (source / "webroot/assets/extra file.js").touch()
+        result = build(source, tmp_path / "packages")
+        assert result.returncode != 0
+        assert "unsafe ZIP path" in result.stderr
+
     def test_builds_verified_reproducible_architecture_packages(self, tmp_path) -> None:
         temp = tmp_path
         source = temp / "source"

@@ -2,6 +2,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from scripts.package_layout import REQUIRED_COMMON
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -36,20 +38,7 @@ def shell_sources() -> list[Path]:
 
 class TestRuntimeStatic:
     def test_runtime_layout_is_complete(self) -> None:
-        required = {
-            "action.sh",
-            "skip_mount",
-            "tailscale/config/module.conf",
-            "tailscale/scripts/common.sh",
-            "tailscale/scripts/tailscale-daemon",
-            "tailscale/scripts/tailscale-service",
-            "tailscale/scripts/tailscale-process",
-            "tailscale/scripts/tailscale-inotify",
-            "tailscale/scripts/tailscale-inotify-handler",
-            "tailscale/scripts/tailscale-tunnel",
-            "tailscale/scripts/tailscale-web",
-        }
-        missing = sorted(name for name in required if not (ROOT / name).is_file())
+        missing = sorted(name for name in REQUIRED_COMMON if not (ROOT / name).is_file())
         assert missing == [], f"missing runtime files: {missing}"
 
     def test_default_configuration_is_native_and_loopback_only(self) -> None:

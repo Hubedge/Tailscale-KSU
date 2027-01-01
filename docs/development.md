@@ -49,6 +49,11 @@ or WSL; Windows-only unit runs skip those cases. CI also checks shell syntax,
 ShellCheck, browser behavior, all three package variants, and reproducible
 package bytes.
 
+The builder and ZIP verifier share the required files, path rules and file
+modes in [package_layout.py](../scripts/package_layout.py). Update those rules
+when adding or renaming a required file. The installer independently checks
+the extracted files and each runtime generation against the bundle manifest.
+
 ## Binary dependencies
 
 `files/binaries.json` pins upstream versions, download URLs, and archive hashes.

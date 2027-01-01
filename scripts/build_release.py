@@ -1,40 +1,21 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
-import re
 import sys
 import tarfile
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
-from binary_dependencies import binary_payloads
-
-
-ROOT_FILES = (
-    "module.prop",
-    "control.sh",
-    "tailscale.sh",
-    "customize.sh",
-    "service.sh",
-    "action.sh",
-    "uninstall.sh",
-    "skip_mount",
-    "LICENSE",
-    "NOTICE",
-    "THIRD_PARTY_LICENSES.txt",
-    "scripts/bundle-lib.sh",
-    "scripts/runtime-control.sh",
-    "scripts/install-runtime.sh",
-    "scripts/activate-runtime.sh",
-    "scripts/hot-finalize.sh",
-    "scripts/service-entry.sh",
+from binary_dependencies import ARCHITECTURES, binary_payloads
+from package_layout import (
+    REQUIRED_COMMON,
+    ROOT_FILES,
+    is_executable_path,
+    is_text_path,
+    parse_module_prop,
+    validate_path,
 )
-TREE_DIRS = ("META-INF", "tailscale", "webroot")
-TEXT_SUFFIXES = {
-    ".conf", ".css", ".html", ".ini", ".js", ".json", ".md",
-    ".prop", ".sh", ".ts", ".txt", ".yaml", ".yml",
-}
-ARCHITECTURES = ("arm", "arm64")
+
 ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
 
@@ -50,51 +31,25 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def module_version(source: Path) -> str:
-    match = re.search(r"^version=(.+)$", (source / "module.prop").read_text(encoding="utf-8"), re.MULTILINE)
-    if not match:
-        raise ValueError("module.prop has no version")
-    return match.group(1).strip()
-
-
-def normalized_bytes(path: Path, name: str) -> bytes:
-    data = path.read_bytes()
-    if PurePosixPath(name).suffix.lower() in TEXT_SUFFIXES or name.startswith("tailscale/scripts/") or name in {"LICENSE", "NOTICE", "skip_mount", "META-INF/com/google/android/update-binary", "META-INF/com/google/android/updater-script"}:
-        data = data.replace(b"\r\n", b"\n")
-    return data
-
-
-def executable(name: str) -> bool:
-    return (
-        name in {"customize.sh", "service.sh", "action.sh", "uninstall.sh", "control.sh", "tailscale.sh"}
-        or name.startswith("scripts/") and name.endswith(".sh")
-        or name == "META-INF/com/google/android/update-binary"
-        or name.startswith("tailscale/scripts/")
-        or name.startswith("files/tailscale-")
-        or name.startswith("files/tailscaled-")
-        or name.startswith("files/hev-socks5-tunnel-")
-    )
-
-
 def common_entries(source: Path) -> dict[str, bytes]:
-    entries: dict[str, bytes] = {}
-    for name in ROOT_FILES:
-        path = source / name
+    paths = [source / name for name in sorted(ROOT_FILES)]
+    for directory in ("META-INF", "tailscale", "webroot"):
+        root = source / directory
+        if root.is_symlink():
+            raise ValueError(f"symbolic link is not allowed: {root}")
+        paths.extend(root.rglob("*"))
+
+    entries = {}
+    for path in paths:
         if path.is_symlink():
             raise ValueError(f"symbolic link is not allowed: {path}")
-        if not path.is_file():
-            raise FileNotFoundError(f"missing release file: {name}")
-        entries[name] = normalized_bytes(path, name)
-    for directory in TREE_DIRS:
-        root = source / directory
-        if not root.is_dir():
-            raise FileNotFoundError(f"missing release directory: {directory}")
-        for path in sorted(root.rglob("*")):
-            if path.is_symlink():
-                raise ValueError(f"symbolic link is not allowed: {path}")
-            if path.is_file():
-                name = path.relative_to(source).as_posix()
-                entries[name] = normalized_bytes(path, name)
+        if path.is_file():
+            name = path.relative_to(source).as_posix()
+            validate_path(name)
+            data = path.read_bytes()
+            entries[name] = data.replace(b"\r\n", b"\n") if is_text_path(name) else data
+    if missing := REQUIRED_COMMON - entries.keys():
+        raise FileNotFoundError(f"missing release file: {min(missing)}")
     return entries
 
 
@@ -123,15 +78,15 @@ def write_archive(path: Path, entries: dict[str, bytes]) -> None:
         for name in sorted(entries):
             info = zipfile.ZipInfo(name, ZIP_TIMESTAMP)
             info.create_system = 3
-            info.external_attr = (0o100755 if executable(name) else 0o100644) << 16
+            info.external_attr = (0o100755 if is_executable_path(name) else 0o100644) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, entries[name], compresslevel=9)
 
 
 def build(source: Path, output: Path, cache: Path | None = None, offline: bool = False) -> list[Path]:
     source = source.resolve()
-    version = module_version(source)
     common = common_entries(source)
+    version = parse_module_prop(common["module.prop"])["version"]
     binaries = binary_payloads(source, cache if cache is not None else source / ".binary-cache", offline)
     output.mkdir(parents=True, exist_ok=True)
     variants = (
@@ -147,9 +102,7 @@ def build(source: Path, output: Path, cache: Path | None = None, offline: bool =
             installed["engine-version"] = payloads["files/VERSION.txt"]
             installed["bin/tailscale"] = payloads[f"files/tailscale-{arch}"]
             installed["bin/tailscaled"] = payloads[f"files/tailscaled-{arch}"]
-            helper = payloads.get(f"files/hev-socks5-tunnel-linux-{arch}")
-            if helper is not None:
-                installed["bin/hev-socks5-tunnel"] = helper
+            installed["bin/hev-socks5-tunnel"] = payloads[f"files/hev-socks5-tunnel-linux-{arch}"]
             payloads[f"files/bundle-{arch}.sha256"] = manifest(installed)
         entries = {**common, **payloads, "files/manifest.sha256": manifest(payloads)}
         archive = output / filename
