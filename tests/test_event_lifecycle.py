@@ -373,6 +373,8 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
 
     def test_android_crash_recovery_prepares_netfilter_before_native_tun(self):
         (self.root / "android-runtime").touch()
+        self.runtime.env["TS_DISABLE_FEATURE"] = "ssh"
+        self.runtime.set_config("MODE=native\nENABLE_PORTLIST=true\n")
         self.runtime.start()
         original = self.pid("tailscaled")
         os.kill(original, signal.SIGKILL)
@@ -382,6 +384,8 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         modes = [json.loads(line) for line in (self.root / "daemon-modes").read_text().splitlines()]
         assert [m["tun"] for m in modes] == ["userspace-networking", "tailscale0"] * 2
         assert all(m["netfilter"] == 0 for m in modes if m["tun"] == "tailscale0")
+        disabled = (self.root / "daemon-disabled").read_text().splitlines()
+        assert [sorted(line.split(",")) for line in disabled] == [["ssh", "tundevstats"]] * 4
 
     @pytest.mark.parametrize("stable_seconds", [299, 300])
     def test_stable_operation_resets_recovery_budget(self, stable_seconds):

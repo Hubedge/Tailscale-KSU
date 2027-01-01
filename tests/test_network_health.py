@@ -56,8 +56,11 @@ def assert_degraded(runtime, plane, diagnostic):
 
 
 def test_userspace_helper_can_start_before_login_but_requires_running_backend(userspace):
+    userspace.env.pop("TS_DISABLE_FEATURE", None)
     userspace.write_status(backend="NeedsLogin", peers=False)
     userspace.start()
+    disabled = (userspace.root / "daemon-disabled").read_text().strip()
+    assert set(disabled.split(",")) == {"portlist", "tundevstats"}
     assert (userspace.state / "run/userspace-route").read_text() == "testtun\n"
     assert_degraded(userspace, "unknown", "login-required")
     userspace.write_status()

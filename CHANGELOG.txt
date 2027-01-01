@@ -1,3 +1,11 @@
+v2.1.7 (unreleased)
+
+- Disable listening port discovery and TUN transmit queue drop sampling by
+  default, including on upgrades. Set ENABLE_PORTLIST or ENABLE_TUNDEVSTATS
+  to true in module.conf and restart to restore either feature.
+- Summarize consecutive duplicate component logs after redaction. Use the
+  file size to check the supervisor log limit without rereading old entries.
+
 v2.1.6 (unreleased)
 
 - Start the installed runtime when KernelSU still shows an update pending.

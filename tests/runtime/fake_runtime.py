@@ -23,6 +23,8 @@ if name == 'tailscaled':
     (root / 'daemon-environment.json').write_text(json.dumps({
         'bind': os.environ.get('TS_FORCE_LINUX_BIND_TO_DEVICE'),
     }))
+    with (root / 'daemon-disabled').open('a') as stream:
+        stream.write(os.environ.get('TS_DISABLE_FEATURE', '') + '\n')
     with (root / 'starts').open('a') as stream:
         stream.write(str(time.monotonic()) + '\n')
     if (root / 'memory-only-prefs').exists():

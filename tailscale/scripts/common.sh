@@ -42,6 +42,8 @@ TAILSCALE_PORT=41641
 WEB_LISTEN=127.0.0.1:8088
 WEB_AUTOSTART=false
 NETFILTER_MODE=off
+ENABLE_PORTLIST=false
+ENABLE_TUNDEVSTATS=false
 SOCKS_LISTEN=127.0.0.1:1055
 CONTROL_PROXY=
 DEVICE_HOSTNAME=
@@ -150,6 +152,7 @@ parse_config() {
   local WEB_LISTEN=127.0.0.1:8088 SOCKS_LISTEN=127.0.0.1:1055
   local CONTROL_PROXY='' DEVICE_HOSTNAME='' RESTART_BACKOFF_MAX=60
   local WEB_AUTOSTART=false NETFILTER_MODE=off
+  local ENABLE_PORTLIST=false ENABLE_TUNDEVSTATS=false
   local line key value
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in '' | \#*) continue ;; *=*) ;; *) CONFIG_ERROR='Malformed configuration line'; return 1 ;; esac
@@ -163,6 +166,8 @@ parse_config() {
       WEB_LISTEN) valid_loopback "$value" || { CONFIG_ERROR='Invalid loopback WEB_LISTEN'; return 1; }; WEB_LISTEN=$value ;;
       WEB_AUTOSTART) case "$value" in true | false) WEB_AUTOSTART=$value ;; *) CONFIG_ERROR='Invalid WEB_AUTOSTART'; return 1 ;; esac ;;
       NETFILTER_MODE) case "$value" in off | on) NETFILTER_MODE=$value ;; *) CONFIG_ERROR='Invalid NETFILTER_MODE'; return 1 ;; esac ;;
+      ENABLE_PORTLIST) case "$value" in true | false) ENABLE_PORTLIST=$value ;; *) CONFIG_ERROR='Invalid ENABLE_PORTLIST'; return 1 ;; esac ;;
+      ENABLE_TUNDEVSTATS) case "$value" in true | false) ENABLE_TUNDEVSTATS=$value ;; *) CONFIG_ERROR='Invalid ENABLE_TUNDEVSTATS'; return 1 ;; esac ;;
       SOCKS_LISTEN) valid_loopback "$value" || { CONFIG_ERROR='Invalid loopback SOCKS_LISTEN'; return 1; }; SOCKS_LISTEN=$value ;;
       CONTROL_PROXY)
         case "$value" in '') ;; http://127.0.0.1:* | socks5://127.0.0.1:*)
@@ -187,7 +192,9 @@ $CONTROL_PROXY
 $DEVICE_HOSTNAME
 $RESTART_BACKOFF_MAX
 $WEB_AUTOSTART
-$NETFILTER_MODE"
+$NETFILTER_MODE
+$ENABLE_PORTLIST
+$ENABLE_TUNDEVSTATS"
 }
 
 load_config() {
@@ -212,6 +219,7 @@ load_config() {
     IFS= read -r WEB_LISTEN; IFS= read -r SOCKS_LISTEN; IFS= read -r CONTROL_PROXY
     IFS= read -r DEVICE_HOSTNAME; IFS= read -r RESTART_BACKOFF_MAX
     IFS= read -r WEB_AUTOSTART; IFS= read -r NETFILTER_MODE
+    IFS= read -r ENABLE_PORTLIST; IFS= read -r ENABLE_TUNDEVSTATS
   } <<EOF
 $CONFIG_VALUES
 EOF
@@ -229,12 +237,16 @@ EOF
 
 redact() { awk_command -f "$SCRIPT_DIR/log-filter.awk"; }
 
+log_size() {
+  if [ -f "$1" ]; then stat -Lc %s "$1" 2>/dev/null; else printf '0\n'; fi
+}
+
 log() {
-  local level="$1"
+  local level="$1" file="$LOG_DIR/supervisor.log"
   shift
-  mkdir -p "$LOG_DIR"
+  [ -d "$LOG_DIR" ] || mkdir -p "$LOG_DIR" || return 1
   printf '%s [%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$level" "$*" |
-    awk_command -v destination="$LOG_DIR/supervisor.log" -f "$SCRIPT_DIR/log-filter.awk"
+    LC_ALL=C awk_command -v destination="$file" -v initial_size="$(log_size "$file")" -f "$SCRIPT_DIR/log-filter.awk"
 }
 
 read_pid() {
@@ -472,6 +484,13 @@ record_background() {
   return 1
 }
 
+launch_log_writer() {
+  local name="$1" fifo="$2" filter="$3" file="$LOG_DIR/$1.log"
+  set -- awk -v persistent=1 -v destination="$file" -v initial_size="$(log_size "$file")" -f "$filter"
+  if [ -x "$KST_BUSYBOX" ]; then set -- "$KST_BUSYBOX" "$@"; fi
+  LC_ALL=C spawn_background "$name-log" input "$fifo" "$@"
+}
+
 launch_logged() {
   local name="$1" record="$2" identity="$3" required="$4" fifo logger_handoff child_handoff deadline filter
   shift 4
@@ -482,11 +501,7 @@ launch_logged() {
   stop_owned "$RUN_DIR/$name-log.pid" "$filter" || return 1
   rm -f "$fifo"
   mkfifo -m 0600 "$fifo" || return 1
-  if [ -x "$KST_BUSYBOX" ]; then
-    spawn_background "$name-log" input "$fifo" "$KST_BUSYBOX" awk -v persistent=1 -v destination="$LOG_DIR/$name.log" -f "$filter" || return 1
-  else
-    spawn_background "$name-log" input "$fifo" awk -v persistent=1 -v destination="$LOG_DIR/$name.log" -f "$filter" || return 1
-  fi
+  launch_log_writer "$name" "$fifo" "$filter" || return 1
   logger_handoff=$LAUNCHED_HANDOFF
   if ! spawn_background "$name" quiet /dev/null "$KST_SHELL" "$PROCESS_SCRIPT" "$name" "$fifo" "$record" "$identity" "$required" "${KST_PROCESS_RECOVERY:-true}" "$@"; then
     cancel_background "$logger_handoff" && rm -f "$fifo"

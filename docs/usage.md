@@ -12,6 +12,8 @@ TAILSCALE_PORT=41641
 WEB_LISTEN=127.0.0.1:8088
 WEB_AUTOSTART=false
 NETFILTER_MODE=off
+ENABLE_PORTLIST=false
+ENABLE_TUNDEVSTATS=false
 SOCKS_LISTEN=127.0.0.1:1055
 CONTROL_PROXY=
 DEVICE_HOSTNAME=
@@ -26,6 +28,10 @@ RESTART_BACKOFF_MAX=60
   configured forwarding/NAT. Set it to `on` to opt into upstream netfilter
   management at the next restart. Userspace mode and non-Android hosts retain
   their Tailscale preferences.
+- Set `ENABLE_PORTLIST=true` to let Tailscale discover local listening ports
+  when your tailnet requests service collection.
+- Set `ENABLE_TUNDEVSTATS=true` to restore periodic sampling of transmit
+  queue drops on supported TUN devices.
 - `CONTROL_PROXY` optionally configures a loopback HTTP/SOCKS5 proxy for
   control-plane requests; it does not proxy direct WireGuard traffic.
 - `WEB_AUTOSTART=false` starts the official loopback panel when opened from the
@@ -34,10 +40,14 @@ RESTART_BACKOFF_MAX=60
   `DEVICE_HOSTNAME`, and `RESTART_BACKOFF_MAX` configure the interface,
   listeners, initial hostname, and bounded recovery backoff.
 
-Restart the module after changing configuration. Existing identity preferences
-are preserved; fresh identities start with DNS, subnet routes, and exit routing
-disabled. With netfilter off, advertised routes do not gain forwarding/NAT
-automatically.
+Upgrades keep your configuration. If either `ENABLE_PORTLIST` or
+`ENABLE_TUNDEVSTATS` is missing, that feature defaults to off. An inherited
+`TS_DISABLE_FEATURE` exclusion still applies even when the setting is `true`.
+Restart the module after changing configuration.
+
+The module preserves existing identity preferences. Fresh identities start
+with DNS, subnet routes, and exit routing disabled. With netfilter off,
+advertised routes do not gain forwarding/NAT automatically.
 
 The legacy `SUPERVISOR_INTERVAL` and `SUMMARY_INTERVAL` keys are validated for
 configuration compatibility and otherwise ignored; they schedule no periodic
@@ -77,8 +87,13 @@ Userspace health requires a running backend, the owned tunnel helper, its
 interface and SOCKS listener, and the recorded route to `100.64.0.0/10`.
 Local health checks cannot establish end-to-end peer connectivity.
 
-Use the dashboard for warnings and recent logs. For full diagnostics, run
-the controller from a root shell.
+Use the dashboard for warnings and recent logs. The daemon, web panel and
+tunnel logs show the first message immediately. Consecutive matches after
+redaction count as repeats even if the timestamps differ. The logger reports
+the count every 100 repeats, when the message changes, or when the stream
+closes. A forced shutdown can lose the pending count.
+
+For full diagnostics, run the controller from a root shell.
 
 ```sh
 /data/adb/modules/tailscale-ksu/control.sh diagnostics

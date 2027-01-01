@@ -49,6 +49,14 @@ lock_recovery() {
 }
 unlock_recovery() { exec 9>&-; unset KST_LOCK_HELD; }
 launch_child() {
+  # Apply the same exclusions to preparation, startup and recovery. Keep them
+  # local so restarting a helper never inherits the daemon's extra settings.
+  if [ "$name" = tailscaled ]; then
+    local TS_DISABLE_FEATURE="${TS_DISABLE_FEATURE:-}"
+    [ "$ENABLE_PORTLIST" = true ] || TS_DISABLE_FEATURE="${TS_DISABLE_FEATURE:+$TS_DISABLE_FEATURE,}portlist"
+    [ "$ENABLE_TUNDEVSTATS" = true ] || TS_DISABLE_FEATURE="${TS_DISABLE_FEATURE:+$TS_DISABLE_FEATURE,}tundevstats"
+    [ -z "$TS_DISABLE_FEATURE" ] || export TS_DISABLE_FEATURE
+  fi
   "$@" 9>&- 8>&- 7>&- 6>&6 5>&5 > "$fifo" 2>&1 &
   child=$!
   child_start=$(process_starttime "$child")

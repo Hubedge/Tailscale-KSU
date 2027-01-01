@@ -713,9 +713,12 @@ case "$mode" in''')
     def test_launch_preserves_environment_and_records_context(self):
         inherited = {key: '/data/user/0/test.manager/cache' for key in
                      ['HOME', 'TMPDIR', 'TEMP', 'TMP', 'XDG_CACHE_HOME']}
+        inherited['TS_DISABLE_FEATURE'] = 'ssh'
         self.env.update(inherited)
         self.start(web_autostart=True)
-        for name in ['inotifyd', 'tailscaled-parent', 'web-parent']:
+        disabled = (self.root / 'daemon-disabled').read_text().strip()
+        assert set(disabled.split(',')) == {'ssh', 'portlist', 'tundevstats'}
+        for name in ['inotifyd', 'tailscaled-parent', 'web-parent', 'web']:
             pid = int((self.state / 'run' / f'{name}.pid').read_text().splitlines()[0])
             environment = dict(item.split(b'=', 1) for item in
                                Path(f'/proc/{pid}/environ').read_bytes().split(b'\0') if b'=' in item)
@@ -892,8 +895,24 @@ case "$mode" in''')
         assert result.stdout == 'native true off 4'
         assert config == (self.state / 'config/module.conf').read_text()
 
+    @pytest.mark.parametrize("settings,disabled", [
+        ('', {'portlist', 'tundevstats'}),
+        ('ENABLE_PORTLIST=true\n', {'tundevstats'}),
+        ('ENABLE_TUNDEVSTATS=true\n', {'portlist'}),
+        ('ENABLE_PORTLIST=true\nENABLE_TUNDEVSTATS=true\n', set()),
+    ])
+    def test_engine_polling_defaults_and_opt_ins_preserve_config(self, settings, disabled):
+        self.env.pop('TS_DISABLE_FEATURE', None)
+        config = 'MODE=native\n' + settings
+        self.set_config(config)
+        self.start()
+        actual = (self.root / 'daemon-disabled').read_text().strip()
+        assert (set(actual.split(',')) if actual else set()) == disabled
+        assert (self.state / 'config/module.conf').read_text() == config
+
     def test_invalid_power_settings_are_rejected(self):
-        for setting in ['WEB_AUTOSTART=maybe', 'NETFILTER_MODE=nodivert', 'SUMMARY_INTERVAL=5']:
+        for setting in ['WEB_AUTOSTART=maybe', 'NETFILTER_MODE=nodivert', 'SUMMARY_INTERVAL=5',
+                        'ENABLE_PORTLIST=1', 'ENABLE_TUNDEVSTATS=yes']:
             self.set_config(setting + '\n')
             assert self.run_command('start').returncode != 0, setting
         assert not (self.root / 'starts').exists()
