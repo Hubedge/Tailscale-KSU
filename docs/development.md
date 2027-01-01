@@ -35,7 +35,13 @@ npm run test:browser
 cd ..
 ```
 
-Build and verify release packages:
+For local verification and CI, keep the version fields in `module.prop`
+unchanged. Use a temporary output directory for local checks if `dist/`
+already contains a ZIP you want to keep. Before building a test ZIP for
+flashing or preparing a release, follow the
+[versioning rules](distribution/release-acceptance.md#versioning).
+
+These commands build all three packages and verify the universal ZIP.
 
 ```sh
 sh scripts/build-release.sh --output dist
@@ -73,13 +79,19 @@ and cache recovery, see [binary dependencies](distribution/binary-dependencies.m
 
 ## Documentation upkeep
 
-Update `CHANGELOG.txt` for user-visible unreleased changes. The publisher uses it
-to prefill the GitHub release body; maintain final release notes on the GitHub
-release page. Record device results in a verification file only when the exact
-artifact, evidence, and limitations are useful beyond the change itself.
+Keep one `Unreleased` section at the top of [`CHANGELOG.txt`](../CHANGELOG.txt).
+Describe the user-visible changes since the last stable release. Revise entries
+as behavior evolves and remove superseded details. Keep upgrade instructions
+that still matter to testers. Test builds share this section.
 
-The version bump, tagging, publication, and catalog submission steps are in
-[`distribution/release-acceptance.md`](distribution/release-acceptance.md).
+Record device results in a verification file only when the exact artifact,
+evidence, and limitations are useful beyond the change itself.
+
+## Distribution
+
+See the [release guide](distribution/release-acceptance.md) for preparing
+release notes, tagging, publication, and catalog submission.
+
 KernelSU catalog metadata lives in `module.yaml`. Its asset pattern selects the
 universal ZIP from releases that also contain architecture-specific packages.
 Catalog metadata stays in the repository and is not included in module ZIPs.

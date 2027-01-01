@@ -1,108 +1,87 @@
-v2.1.7 (unreleased)
+Unreleased
 
-- Disable listening port discovery and TUN transmit queue drop sampling by
-  default, including on upgrades. Set ENABLE_PORTLIST or ENABLE_TUNDEVSTATS
-  to true in module.conf and restart to restore either feature.
-- Summarize consecutive duplicate component logs after redaction. Use the
-  file size to check the supervisor log limit without rereading old entries.
+Installation and upgrades
 
-v2.1.6 (unreleased)
+- Tailscale for KSU (Hubedge/Tailscale-KSU) uses the module ID tailscale-ksu
+  and stores private data under /data/adb/tailscale-ksu.
+- When switching from kernelsu-tailscaled or magisk-tailscaled, stop and
+  disable the old module, install Tailscale for KSU and sign in again through
+  the official panel. The legacy importer has been removed.
+- Upgrades preserve existing tailscale-ksu logins, preferences and configuration,
+  including logins copied by earlier builds. If the dashboard asks for Enable,
+  select it to start the service.
+- Finish any interrupted identity import with the previous version before
+  upgrading. Do not delete migration.pending. It may hold the only complete
+  copy of your login.
+- Install module updates through KernelSU Manager. The manual apply-staged
+  command has been removed. The installed runtime can start while an update
+  is pending. A failed start or rollback leaves the pending package in place.
+  Reboot if the dashboard still shows a pending update.
+- Update the Tailscale engine independently from the dashboard. Downloads must
+  pass version checks for both executables. If a previously running backend
+  fails to return to Running, the updater rolls back to the previous engine.
+  After an interrupted update, recovery restores the saved identity before
+  the service starts.
 
-- Start the installed runtime when KernelSU still shows an update pending.
-  Keep the pending package if startup fails or rolls back to another version.
-- Refresh the dashboard after Enable, Disable or Restart reports an error.
-  If the refresh fails, the dashboard identifies the last known state.
-- Report unknown native network health when route checks lack usable peer
-  addresses. Reject malformed loopback ports in listener and proxy settings.
-- Reject engine downloads if either executable fails its version check.
-- Check each file once per installation verification pass. Reject incomplete
-  file listings and packages missing required runtime or dashboard files.
+Configuration and resource use
 
-v2.1.5 (unreleased)
+- Android native mode now defaults to NETFILTER_MODE=off. Subnet and exit
+  routes need separately configured forwarding/NAT or NETFILTER_MODE=on.
+  Native mode will not start if the required Android network setup is unclear.
+- Listening port discovery and TUN transmit queue drop sampling default to
+  off, including on upgrades. To enable either, set ENABLE_PORTLIST=true or
+  ENABLE_TUNDEVSTATS=true in module.conf and restart the module.
+- Event-driven monitoring and an on-demand official web panel reduce
+  background work. Component logs summarize consecutive duplicates after
+  redaction. The supervisor checks log size without rereading old entries.
+- Updates and boot clean up unused module and engine versions while keeping
+  active, previous, staged and in-use versions.
 
-- Remove the magisk-tailscaled importer, its dashboard action and both
-  migration commands. When switching modules, stop and disable the old one
-  and sign in again through the official panel.
-- Keep existing Tailscale for KSU logins, preferences and configuration.
-  An unfinished import must be resolved before upgrading. If the previous
-  version was waiting for your choice, select Enable in the dashboard.
+Dashboard and commands
 
-v2.1.4 (unreleased)
+- The KernelSU description is now static. Open the dashboard for live
+  addresses, service health, versions, warnings and recent logs. The dashboard
+  refreshes after Enable, Disable or Restart errors and labels the last known
+  state if the refresh fails.
+- The daemon and panel start without loading the peer list. Local status
+  remains available when a large tailnet exceeds the dashboard reply limit.
+  Inconclusive process ownership or route checks show as unknown. Userspace
+  health checks include the backend and installed route.
+- The dashboard opens the official panel only after verifying that the panel
+  owns the loopback listener. Invalid listener and proxy ports are rejected.
+- Run /data/adb/modules/tailscale-ksu/tailscale.sh for interactive Tailscale
+  commands. It selects the active engine and module socket. Use control.sh
+  diagnostics for the full diagnostic report.
 
-- Keep a migrated login stopped across reboots, reinstalls and manager switch
-  changes until you choose Enable in the dashboard or run control.sh enable.
-- Resume interrupted identity migration from the verified copy even if the
-  legacy files are gone. Reject configuration missing from the journal.
+Reliability
 
-v2.1.3 (unreleased)
+- KernelSU switch events wait for long operations. Automatic recovery and
+  failed upgrades respect Stop and Disable. The switch stays usable if an
+  upgrade cannot stop the old runtime or activate its replacement.
+- Installation checks each file once per verification pass and rejects
+  incomplete file listings or missing runtime and dashboard files. If replacing
+  manager files, the dashboard or the boot hook fails, the installer restores
+  the old files and leaves the running service in place.
+- More reliable process identification fixes intermittent startup, recovery
+  and shutdown failures. Update checks time out if the daemon stops responding.
+  If shutdown fails during uninstall, the module reports the failure and
+  keeps the boot hook for a retry.
 
-- Use a static KernelSU description and stop running the background status
-  subscriber. Check live addresses, service health, and updates in the
-  dashboard or CLI. The KernelSU switch still controls the service immediately.
-- Install module updates through the manager. Remove the manual apply-staged
-  action and keep the pending-reboot notice. Independent engine updates remain
-  available.
-- Show migration controls only when needed and group versions in one place.
-  Keep dashboard warnings, access to recent logs, and full CLI diagnostics.
-- After starting the official panel on demand, check its listener once before
-  opening the verified loopback address.
+Distribution
 
-v2.1.2 (unreleased)
+- Universal, ARM and ARM64 ZIPs bundle official Tailscale 1.106.4 and
+  hev-socks5-tunnel 2.21.0 with module, binary and WebUI dependency license
+  notices. GitHub Actions offers each ZIP as a separate download.
+- KernelSU catalog metadata now lives in module.yaml. ZIPs omit the legacy
+  module.json. The catalog update feed becomes available after listing with
+  a valid stable release.
+- CI prepares verified GitHub release drafts for maintainer review and manual
+  publication, then checks release immutability and asset attestations.
 
-- Keep the KernelSU switch working when an upgrade cannot stop the previous
-  runtime or select its replacement.
-- Restore the previous manager files, dashboard, and boot hook if installation
-  fails while replacing them. Keep the old runtime running during this step.
-- Verify that the official panel owns its configured loopback listener before
-  opening it. Block navigation if another service occupies the port.
+Known limitation
 
-v2.1.1 (unreleased)
-
-- Keep KernelSU switch events pending during long operations. Re-enabling after
-  an interrupted engine update restores the saved identity before startup.
-- Preserve stopped and disabled states on failed installation. Report shutdown
-  failures during uninstall and retain the boot hook for a retry.
-- Check the active backend before replacing a running engine. Roll back if the
-  replacement cannot confirm that it regained the running state.
-- Start the daemon and web panel without loading the peer list. Keep local
-  status visible when a large tailnet exceeds the dashboard's reply limit.
-- Preserve Android netfilter preparation when SDK detection fails. Check the
-  userspace backend and installed route before reporting a healthy data plane.
-- Report unknown process ownership and inconclusive route checks in the dashboard.
-
-v2.1.0 (unreleased)
-
-- Introduce Tailscale for KSU, maintained at Hubedge/Tailscale-KSU, with module ID
-  tailscale-ksu and private data under /data/adb/tailscale-ksu. This is a separate
-  installation from kernelsu-tailscaled; existing identity is not imported
-  automatically.
-- Bundle official Tailscale 1.106.4 and hev-socks5-tunnel 2.21.0 for ARM and ARM64.
-- Reduce background work with event-driven monitoring and an on-demand official
-  web panel. Automatic recovery respects Stop and Disable.
-- Refresh the manager description when login, backend state, or local addresses
-  change. Replace ambiguous "not ready" text with the actual login, startup,
-  stopped, or unavailable status.
-- Fix intermittent startup, recovery, and shutdown failures caused by process
-  identity races. Bound update health checks so an unresponsive daemon cannot
-  indefinitely block lifecycle commands.
-- Add the private tailscale.sh launcher for interactive Tailscale commands,
-  selecting the active engine and module socket automatically.
-- Remove unused module and engine versions after updates and at boot, preserving
-  selected, previous, staged, and in-use versions.
-- Default Android native netfilter management to off. Subnet and exit routing
-  require separately configured forwarding/NAT or an explicit NETFILTER_MODE=on.
-- Add KernelSU catalog metadata and the catalog-hosted update feed, available
-  after listing. Universal, ARM, and ARM64 ZIPs remain available on GitHub.
-- Remove legacy module.json metadata from packages; module.yaml remains the
-  KernelSU catalog metadata source.
-- Prepare verified release drafts in CI for maintainer review and manual
-  publication. Verify immutable releases and asset attestations after publication.
-- Upload universal, ARM, and ARM64 packages as separate GitHub Actions artifacts
-  so each variant can be downloaded individually.
-- Retain module, bundled binary, and WebUI dependency license notices.
-
-Known limitation: Android native policy routing can conflict with netd or Mihomo
-on affected devices. Issue #1 remains open and is nonblocking for this release:
+Android native policy routing can conflict with netd or Mihomo on affected
+devices. Issue #1 remains open and does not block release.
 https://github.com/Hubedge/Tailscale-KSU/issues/1
 
 v2.0.5

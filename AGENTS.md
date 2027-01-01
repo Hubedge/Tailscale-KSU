@@ -26,9 +26,11 @@ boundaries.
   frontend changes; CI checks that it matches the source build.
 - Binary versions and upstream hashes are pinned in `files/binaries.json`;
   installed payload hashes are recorded in `files/manifest.sha256`.
-- Before building a changed module for flashing, bump both `version` and
-  `versionCode` in `module.prop`, using a strictly larger `versionCode` so the
-  manager accepts the upgrade. Update the changelog.
+- Leave `module.prop` version fields unchanged for ordinary commits and
+  verification builds. Before building a ZIP for flashing or publication,
+  follow the [versioning rules](docs/distribution/release-acceptance.md#versioning).
+  Use `-beta.N` for test builds and a strictly higher `versionCode` for each
+  new test build or stable release.
 - Put builds delivered to the user in the project's `dist/` directory and link
   those files. Temporary directories are fine for internal verification builds.
 - Build and verification commands are maintained in
@@ -39,9 +41,12 @@ boundaries.
 
 ## Documentation
 
-Update the authoritative user, development, changelog, or release document when
-a change affects it. Prefer editing an existing document to adding another.
-Keep lasting behavior and contributor guidance; keep temporary plans and
-investigation notes out of maintained docs. Use source code and configuration
-as the authority for facts they already encode, and keep device verification
-claims tied to the exact tested artifact.
+Record user-visible changes under the single `Unreleased` heading in
+[`CHANGELOG.txt`](CHANGELOG.txt). Update the relevant user, development, or
+release guide when a change affects it. Prefer editing an existing document
+to adding another.
+
+Keep lasting behavior and contributor guidance in maintained docs. Leave out
+temporary plans and investigation notes. Use source code and configuration as
+the authority for facts they already encode, and keep device verification claims
+tied to the exact tested artifact.

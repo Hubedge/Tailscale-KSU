@@ -4,17 +4,38 @@ The tag workflow builds and verifies packages, then prepares a draft GitHub
 release. The maintainer reviews that specific release and clicks **Publish
 release** to approve distribution. This applies to stable and prerelease tags.
 
+## Versioning
+
+Choose the version in [`module.prop`](../../module.prop) before building a
+package for flashing or publication. All architecture variants of the same
+build share both fields.
+
+- For a test build, append `-beta.N` to the intended stable `version`. Start at
+  `-beta.1` and increment `N` for each changed test build. Local testing
+  requires no tag or GitHub release.
+- For the stable release, use the intended `X.Y.Z` without the suffix.
+- Increase `versionCode` strictly across all test builds issued for flashing
+  and all releases, including the transition from the last beta to stable.
+  The [installer](../../scripts/activate-runtime.sh) rejects a different
+  runtime bundle at the same or a lower code. Rebuilding or reinstalling the
+  identical bundle keeps both fields unchanged.
+
+For example, two test builds and their stable release could use these values.
+
+| Build | `version` | `versionCode` |
+| --- | --- | --- |
+| First test | `2.1.8-beta.1` | `20100008` |
+| Revised test | `2.1.8-beta.2` | `20100009` |
+| Stable | `2.1.8` | `20100010` |
+
 ## Prepare a version
 
-Automated tests and package validation establish artifact checks, not real-device
-compatibility. Keep claims bounded to the exact version, artifact, and tests
-performed.
+Limit compatibility claims to the exact artifacts and devices tested.
 
-1. Update `version` and `versionCode` in `module.prop`. Every separately published
-   version, including prereleases, needs a strictly larger `versionCode` than the
-   previous release.
-   For example, `2.1.1` can use `20100001` after `2.1.0` / `20100000`.
-2. Add the user-facing changes to `CHANGELOG.txt`.
+1. Confirm both fields follow the [versioning rules](#versioning).
+2. Review [`CHANGELOG.txt`](../../CHANGELOG.txt). For a prerelease, keep the
+   changes under `Unreleased`. For a stable release, finalize the notes under
+   `vX.Y.Z` matching the tag and start a fresh `Unreleased` section above it.
 3. Run the checks and build packages described in
    [development](../development.md#tests-and-builds). Review the exact candidate
    ZIPs before publication.
@@ -24,13 +45,12 @@ performed.
 
 ## Tag and publish
 
-Commit and push the prepared source, then tag that commit with `v` followed by
-the exact `module.prop` version:
+Commit the prepared source on `main`. Push that commit and tag it with `v`
+followed by the exact version from the committed `module.prop`.
 
 ```sh
-git push origin main
-git tag v2.1.1
-git push origin v2.1.1
+tag="v$(git show HEAD:module.prop | sed -n 's/^version=//p')"
+git push origin main && git tag "$tag" && git push origin "$tag"
 ```
 
 The tag workflow runs the checks, builds universal, ARM, and ARM64 packages in
@@ -42,9 +62,11 @@ to a draft, and verifies their digests. The preparation job uses the
 `source-release` environment; any protection rules configured there apply.
 
 Open the draft on the GitHub Releases page after **Prepare Verified Source
-Release** succeeds. Review the three ZIPs and edit the final notes, initially
-prefilled from `CHANGELOG.txt`. Retries preserve those edits. Complete any
-remaining acceptance checks against these exact assets before publishing.
+Release** succeeds. Review the three ZIPs. The workflow copies the entire
+`CHANGELOG.txt` into the draft. Edit the body to cover only this release,
+including any upgrade steps and known limitations. Retries preserve those
+edits. Complete any remaining acceptance checks against these exact assets
+before publishing.
 
 Confirm that stable releases are marked as the latest release and prerelease
 tags such as `v2.2.0-beta.1` are marked as prereleases. Click **Publish release**
