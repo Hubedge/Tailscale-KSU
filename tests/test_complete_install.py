@@ -208,6 +208,24 @@ touch "$KST_ACTIVE_DIR/update"
         )
         assert archive_hash == hashlib.sha256(self.archive.read_bytes()).hexdigest()
 
+    @pytest.mark.parametrize("upgrade", [False, True], ids=["thin-manager", "previous-full-manager"])
+    def test_boot_uses_installed_controller_while_update_is_pending(self, upgrade):
+        env = self.device("pending-update")
+        self.install(env)
+        active = Path(env["KST_ACTIVE_DIR"])
+        state = Path(env["TS_DIR"])
+        if upgrade:
+            shutil.copytree((state / "current").resolve(), active, dirs_exist_ok=True)
+            self.prepare_update()
+            self.install(env, self.build("upgrade"))
+            assert (active / "bundle.sha256").read_bytes() != (state / "current/bundle.sha256").read_bytes()
+        else:
+            assert not (active / "scripts").exists()
+        assert (active / "update").is_file()
+        (state / "run/fake-running").unlink()
+        subprocess.run(["sh", str(active / "control.sh"), "boot"], env=env, check=True, timeout=10)
+        assert (state / "run/fake-running").is_file()
+
     def test_reinstall_starts_identical_generation_and_preserves_identity_config(self):
         env = self.device("existing")
         state = Path(env["TS_DIR"])

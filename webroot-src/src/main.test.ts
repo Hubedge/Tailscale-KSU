@@ -8,6 +8,7 @@ vi.mock("kernelsu", () => ({ exec: vi.fn(), toast: vi.fn() }));
 const result = (stdout: string, errno = 0) => ({ stdout, stderr: "", errno });
 const button = (action: string) => document.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!;
 const settled = async () => vi.waitFor(() => expect(document.querySelector("#app")?.getAttribute("aria-busy")).toBe("false"));
+const commands = () => vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1));
 
 async function boot(data: unknown = running) {
   vi.mocked(exec).mockResolvedValue(result(JSON.stringify(data)));
@@ -28,6 +29,7 @@ describe("dashboard actions", () => {
     vi.mocked(exec).mockResolvedValueOnce(result('<img src=x onerror="bad()"> restart failed', 1));
     button("restart").click();
     await settled();
+    expect(commands()).toEqual(["status-json", "restart", "status-json"]);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("restart failed");
     expect(document.querySelector("img")).toBeNull();
     expect(document.body.textContent).toContain("Android 重启");
@@ -36,14 +38,42 @@ describe("dashboard actions", () => {
     expect(button("copy-ip")?.disabled).toBe(false);
   });
 
-  it("keeps intrinsic disabled controls disabled after failure", async () => {
+  it.each([
+    ["enable", stopped, { ...stopped, enabled: true, lifecycle: "failed" }, "disable"],
+    ["disable", running, { ...stopped, components: { ...stopped.components, daemon: "unknown" } }, "enable"],
+  ] as const)("shows the latest intent and original error when %s fails", async (action, before, after, next) => {
+    await boot(before);
+    vi.mocked(exec).mockResolvedValueOnce({ stdout: "", stderr: `${action} failed`, errno: 1 })
+      .mockResolvedValueOnce(result(JSON.stringify(after)));
+    button(action).click();
+    await settled();
+    expect(commands()).toEqual(["status-json", action, "status-json"]);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(`${action} failed`);
+    expect(document.querySelector(".backend-state")?.getAttribute("data-lifecycle")).toBe(after.lifecycle);
+    expect(button(next).disabled).toBe(false);
+    expect(button("restart").disabled).toBe(!after.enabled);
+    expect(button("copy-ip").disabled).toBe(true);
+  });
+
+  it.each([0, 1])("marks stale status and lets the user refresh after enable exits %i and the read fails", async (code) => {
     await boot(stopped);
-    vi.mocked(exec).mockResolvedValueOnce(result("enable failed", 1));
+    vi.mocked(exec).mockResolvedValueOnce(result(code ? "enable failed" : "started", code))
+      .mockResolvedValueOnce(result("status unavailable", 1))
+      .mockResolvedValueOnce(result(JSON.stringify(running)));
     button("enable").click();
     await settled();
-    expect(button("enable")?.disabled).toBe(false);
-    expect(button("restart")?.disabled).toBe(true);
-    expect(button("copy-ip")?.disabled).toBe(true);
+    const alert = document.querySelector('[role="alert"]')?.textContent;
+    if (code) expect(alert).toContain("enable failed");
+    expect(alert).toContain("status unavailable");
+    expect(alert).toContain("上次状态");
+    expect(button("refresh").disabled).toBe(false);
+    expect(button("restart").disabled).toBe(true);
+    expect(button("copy-ip").disabled).toBe(true);
+    button("refresh").click();
+    await settled();
+    expect(commands()).toEqual(["status-json", "enable", "status-json", "status-json"]);
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(button("disable").disabled).toBe(false);
   });
 
   it("catches clipboard rejection and retains working controls", async () => {
@@ -88,6 +118,8 @@ describe("dashboard actions", () => {
     expect(button("refresh").disabled).toBe(true);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("超时");
+    expect(commands()).toEqual(["status-json", "restart"]);
+    expect(button("refresh").disabled).toBe(false);
     expect(button("restart")?.disabled).toBe(false);
   });
 
@@ -100,7 +132,7 @@ describe("dashboard actions", () => {
     vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(status)));
     button("open-panel").click();
     await settled();
-    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual(["status-json", "status-json"]);
+    expect(commands()).toEqual(["status-json", "status-json"]);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("面板");
     expect(button("open-panel").disabled).toBe(true);
   });
@@ -117,7 +149,7 @@ describe("dashboard actions", () => {
       .mockResolvedValueOnce(result(JSON.stringify(status)));
     button("open-panel").click();
     await settled();
-    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual([
+    expect(commands()).toEqual([
       "status-json", "status-json", "web-restart", "status-json",
     ]);
     expect(document.querySelector('[role="alert"]')).not.toBeNull();
@@ -131,7 +163,7 @@ describe("dashboard actions", () => {
     button("open-panel").click();
     await settled();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("listener busy");
-    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual([
+    expect(commands()).toEqual([
       "status-json", "status-json", "web-restart",
     ]);
     expect(button("open-panel").disabled).toBe(false);

@@ -60,6 +60,11 @@ Disabled reflects the manager setting. If a recorded process may still be alive
 but its ownership cannot be confirmed, its component shows unknown. Check the
 diagnostic before assuming shutdown completed.
 
+Enable and Disable can change the manager setting even if startup or shutdown
+fails. The dashboard checks the resulting state when the command returns.
+If it times out or the dashboard still shows the last known state, refresh
+before retrying the action.
+
 Opening the official panel refreshes its status. The dashboard starts a stopped
 panel on demand and opens it only when the module can verify that the panel
 process owns the configured listener. If the panel shows unknown, check

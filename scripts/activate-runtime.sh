@@ -125,31 +125,29 @@ kst_switch_generation() (
   kst_cleanup_versions
 )
 
-kst_prepare_initial() {
-  existing=$(kst_current) || return 1
-  [ -n "$existing" ] || kst_activate "$BUNDLE_DIR" 0
-}
-
 kst_prepare_manager() {
-  existing=$(kst_current) || return 1
+  existing=$1
   if [ -z "$existing" ]; then
     kst_activate "$MODDIR" 1
     return $?
   fi
-  if [ ! -f "$MODDIR/bundle.sha256" ]; then
+  active_code=$(kst_prop "$existing" versionCode) || return 1
+  [ -n "$active_code" ] || return 1
+  if [ "$existing" = "$BUNDLE_DIR" ]; then
+    [ -s "$existing/bundle.sha256" ] && [ -r "$existing/bundle.sha256" ] || return 1
+  elif [ ! -f "$MODDIR/bundle.sha256" ]; then
     kst_verify_bundle "$existing" || return 1
-    kst_runtime "$existing" start
-    return $?
-  fi
-  kst_verify_bundle "$MODDIR" || return 1
-  manager_code=$(kst_prop "$MODDIR" versionCode)
-  active_code=$(kst_prop "$existing" versionCode)
-  if [ "$manager_code" -gt "$active_code" ]; then
-    kst_activate "$MODDIR" 1
-  elif [ "$manager_code" -eq "$active_code" ]; then
-    cmp -s "$MODDIR/bundle.sha256" "$existing/bundle.sha256" || { kst_error equal-version-different-bundle; return 1; }
-    kst_runtime "$existing" start
   else
-    kst_runtime "$existing" start
+    manager_code=$(kst_prop "$MODDIR" versionCode) || return 1
+    if [ "$manager_code" = "$active_code" ]; then
+      cmp -s "$MODDIR/bundle.sha256" "$existing/bundle.sha256" || { kst_error equal-version-different-bundle; return 1; }
+    else
+      kst_verify_bundle "$MODDIR" || return 1
+      if [ "$manager_code" -gt "$active_code" ]; then
+        kst_activate "$MODDIR" 1
+        return $?
+      fi
+    fi
   fi
+  kst_runtime "$existing" start
 }

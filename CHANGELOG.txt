@@ -1,3 +1,10 @@
+v2.1.6 (unreleased)
+
+- Start the installed runtime when KernelSU still shows an update pending.
+  Keep the pending package if startup fails or rolls back to another version.
+- Refresh the dashboard after Enable, Disable or Restart reports an error.
+  If the refresh fails, the dashboard identifies the last known state.
+
 v2.1.5 (unreleased)
 
 - Remove the magisk-tailscaled importer, its dashboard action and both

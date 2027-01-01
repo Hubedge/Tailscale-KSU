@@ -11,7 +11,7 @@ import {
   ScrollText,
 } from "lucide";
 import { toast } from "kernelsu";
-import { runAction, type ModuleAction } from "./api";
+import { runAction, type CommandResult, type ModuleAction } from "./api";
 import { canRequestPanel, parseRuntimeStatus, type RuntimeStatus } from "./model";
 import { renderDashboard, renderLogs, renderMessage, renderEngineUpdate } from "./render";
 import { parseEngineStatus } from './engine';
@@ -59,11 +59,14 @@ function announce(message: string, isError = false): void {
   root.querySelector("header")?.after(notice);
 }
 
+function commandError({ exitCode, stderr, stdout }: CommandResult): string {
+  return exitCode === 0 ? "" : stderr.trim() || stdout.trim() || `命令失败 (${exitCode})`;
+}
+
 async function execute(action: ModuleAction): Promise<string> {
   const result = await runAction(action);
-  if (result.exitCode !== 0) {
-    throw new Error(result.stderr.trim() || result.stdout.trim() || `命令失败 (${result.exitCode})`);
-  }
+  const failure = commandError(result);
+  if (failure) throw new Error(failure);
   return result.stdout;
 }
 
@@ -130,10 +133,16 @@ async function handleAction(action: string): Promise<void> {
         break;
       case "enable":
       case "disable":
-      case "restart":
-        await execute(action);
-        showDashboard(await readStatus());
+      case "restart": {
+        // The manager flag can change before startup or shutdown fails.
+        const failure = commandError(await runAction(action));
+        const status = await readStatus().catch((error) => {
+          throw new Error(`${failure} 刷新失败（${errorMessage(error)}），仍显示上次状态，请手动刷新。`.trim());
+        });
+        showDashboard(status);
+        if (failure) announce(failure, true);
         break;
+      }
     }
   } catch (error) {
     if (!currentStatus) {

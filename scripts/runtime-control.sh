@@ -14,16 +14,13 @@ kst_private_root || exit 1
 . "$BUNDLE_DIR/scripts/activate-runtime.sh"
 . "$BUNDLE_DIR/tailscale/scripts/engine-update.sh"
 
-# Invoked indirectly by with_control_lock.
-# shellcheck disable=SC2317,SC2329
+kst_finalize_current() {
+  # Boot may have switched generations while holding the controller lock.
+  selected=$(kst_current) || return 1
+  [ -z "$selected" ] || BUNDLE_DIR=$selected sh "$selected/scripts/hot-finalize.sh"
+}
+
 kst_dispatch() {
-  if [ "$1" != boot ]; then
-    locked_current=$(kst_current) || return 1
-    if [ -n "$locked_current" ] && [ "$locked_current" != "$BUNDLE_DIR" ]; then
-      BUNDLE_DIR=$locked_current sh "$locked_current/scripts/runtime-control.sh" "$1" 9>&9
-      return $?
-    fi
-  fi
   # Turning the module off must never consume a pending Enable or start recovery.
   if [ "$1" = toggle ] && ! module_disabled; then set -- disable; fi
   # A later explicit stop must supersede the running intent saved by an
@@ -34,7 +31,7 @@ kst_dispatch() {
     esac
   fi
   case "$1" in
-    install-finalize) sh "$BUNDLE_DIR/scripts/hot-finalize.sh" ;;
+    install-finalize) kst_finalize_current ;;
     engine-check) engine_check ;;
     engine-prepare) engine_prepare ;;
     engine-apply) engine_apply ;;
@@ -42,37 +39,27 @@ kst_dispatch() {
     engine-recover) engine_recover ;;
     boot)
       engine_recover || return 1
-      if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
+      if module_disabled; then
         remember_module_state
         set_lifecycle disabled
         return 0
       fi
       identity_ready || return 1
       awaiting_enable && return 0
-      existing=$(kst_current) || return 1
-      manager_version=$(sed -n 's/^versionCode=//p' "$BUNDLE_DIR/module.prop" 2>/dev/null | head -n 1)
-      current_version=$(sed -n 's/^versionCode=//p' "$existing/module.prop" 2>/dev/null | head -n 1)
-      manager_digest=$(sha256sum "$BUNDLE_DIR/bundle.sha256" 2>/dev/null | cut -d ' ' -f 1)
-      current_digest=$(sha256sum "$existing/bundle.sha256" 2>/dev/null | cut -d ' ' -f 1)
-      if [ -n "$existing" ] && [ -n "$manager_version" ] && [ "$manager_version" = "$current_version" ] && [ -n "$manager_digest" ] && [ "$manager_digest" = "$current_digest" ]; then
-        # Boot starts the verified generation; the manager directory also has
-        # UI and metadata files outside the immutable runtime manifest.
-        kst_runtime "$existing" start
-      else
-        kst_prepare_manager
-      fi
+      kst_prepare_manager "$locked_current"
       ;;
     start|enable|restart|toggle)
       engine_recover || return 1
       identity_ready || return 1
       if awaiting_enable && [ "$1" != enable ]; then kst_error awaiting-enable; return 1; fi
-      kst_prepare_initial || return 1
-      kst_runtime "$(kst_current)" "$1"
+      if [ -z "$locked_current" ]; then
+        kst_activate "$BUNDLE_DIR" 0 || return 1
+        locked_current=$(kst_current) || return 1
+      fi
+      [ -n "$locked_current" ] && kst_runtime "$locked_current" "$1"
       ;;
     stop|disable|status|status-json|logs|diagnostics|web-restart|web-stop|inotify-start|inotify-stop|inotify-refresh|module-event)
-      selected=$(kst_current) || return 1
-      [ -n "$selected" ] || selected=$BUNDLE_DIR
-      kst_runtime "$selected" "$1"
+      kst_runtime "${locked_current:-$BUNDLE_DIR}" "$1"
       ;;
     *) kst_error unsupported-command; return 2 ;;
   esac
@@ -83,14 +70,14 @@ kst_dispatch() {
 # Invoked indirectly by with_control_lock.
 # shellcheck disable=SC2317,SC2329
 kst_command() {
-  kst_dispatch "$1"
-  result=$?
-  case "$1:$result" in boot:0|engine-recover:0) kst_cleanup_versions ;; esac
-  case "$1" in
-    boot|start|enable|restart)
-      sh "$BUNDLE_DIR/scripts/hot-finalize.sh" >/dev/null 2>&1 || true ;;
-  esac
-  return "$result"
+  locked_current=$(kst_current) || return 1
+  if [ "$1" != boot ] && [ -n "$locked_current" ] && [ "$locked_current" != "$BUNDLE_DIR" ]; then
+    BUNDLE_DIR=$locked_current sh "$locked_current/scripts/runtime-control.sh" "$1" 9>&9
+    return $?
+  fi
+  kst_dispatch "$1" || return $?
+  case "$1" in boot|engine-recover) kst_cleanup_versions ;; esac
+  case "$1" in boot|start|enable|restart) kst_finalize_current >/dev/null 2>&1 || true ;; esac
 }
 
 # Filesystem callbacks have no caller to retry on timeout. Wait without
