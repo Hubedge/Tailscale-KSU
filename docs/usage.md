@@ -58,6 +58,11 @@ Disabled reflects the manager setting. If a recorded process may still be alive
 but its ownership cannot be confirmed, its component shows unknown. Check the
 diagnostic before assuming shutdown completed.
 
+Opening the official panel refreshes its status. The dashboard starts a stopped
+panel on demand and opens it only when the module can verify that the panel
+process owns the configured listener. If the panel shows unknown, check
+`WEB_LISTEN` for a port conflict and restart the module after any change.
+
 Large tailnets can exceed the 512 KiB status reply limit. Startup checks only
 the local backend. The dashboard retries an oversized reply without peers and
 shows native data-plane health as unknown when it cannot check peer routes.
@@ -181,6 +186,10 @@ update finishes recovery before starting the service. A stopped or disabled
 service can update its engine without starting it.
 
 A successful module reinstall enables the service when no migration is pending.
+The installer replaces the manager files, dashboard, and boot hook before
+switching runtimes. If this step fails, it restores the previous files and
+leaves the running service in place. If a process record is ambiguous, the
+upgrade stops before shutting down the service or its KernelSU switch listener.
 If the candidate fails to start, rollback respects a previous Stop or Disable
 and any newer disable flag.
 

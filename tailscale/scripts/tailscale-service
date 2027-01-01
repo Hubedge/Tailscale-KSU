@@ -108,7 +108,6 @@ status_json() {
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
   web_requested && web_needed=true
-  module_disabled && enabled=false
   # Use the same exit check as stop_owned when identity cannot be verified.
   if inotify_health; then inotify=running
   elif ! record_process_gone "$INOTIFY_PID"; then
@@ -120,16 +119,6 @@ status_json() {
     daemon=unknown
     DATA_PLANE=unknown
     diagnostic daemon-ownership-unknown error 'Cannot confirm tailscaled ownership or exit'
-  fi
-  if web_running; then
-    if [ "$config_ok" = 1 ] && tcp_ready "$WEB_LISTEN"; then web=running
-    else
-      web=unknown
-      diagnostic web-unavailable warning 'Cannot confirm that the official loopback web panel is ready'
-    fi
-  elif ! record_process_gone "$WEB_PID"; then
-    web=unknown
-    diagnostic web-ownership-unknown warning 'Cannot confirm web panel process ownership or exit'
   fi
   if [ "$daemon" = running ]; then
     if ! owned_alive "$NOTIFY_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE" ||
@@ -181,6 +170,20 @@ status_json() {
       done
     fi
   fi
+  module_version=$(version_of "$BUNDLE_DIR")
+  engine_version=$(bounded "$KST_CLI_TIMEOUT" "$TAILSCALE_BIN" version 2>/dev/null | head -n 1 | redact)
+  # Recheck the panel and manager flags after potentially slow CLI and route queries.
+  if web_running; then
+    if [ "$config_ok" = 1 ] && web_listener_ready; then web=running
+    else
+      web=unknown
+      diagnostic web-unavailable warning 'Cannot verify the official panel listener. Check WEB_LISTEN and restart the runtime after changing it'
+    fi
+  elif ! record_process_gone "$WEB_PID"; then
+    web=unknown
+    diagnostic web-ownership-unknown warning 'Cannot confirm web panel process ownership or exit'
+  fi
+  module_disabled && enabled=false
   saved=$(sed -n '1p' "$RUN_DIR/lifecycle" 2>/dev/null)
   if [ "$enabled" = false ]; then lifecycle=disabled
   elif migration_required; then lifecycle=migration-required; diagnostic migration-required warning 'Legacy identity requires explicit migration'
@@ -215,8 +218,6 @@ status_json() {
     [ "$lifecycle" != running ] || lifecycle=degraded
   done
   [ -x "$TAILSCALED_BIN" ] || diagnostic bundle-missing error 'Runtime daemon executable is missing'
-  module_version=$(version_of "$BUNDLE_DIR")
-  engine_version=$(bounded "$KST_CLI_TIMEOUT" "$TAILSCALE_BIN" version 2>/dev/null | head -n 1 | redact)
   printf '{"schemaVersion":2,"enabled":%s,"mode":"%s","lifecycle":"%s",' "$enabled" "$MODE" "$lifecycle"
   printf '"webListen":"%s","webRequested":%s,' "$(json_escape "$WEB_LISTEN")" "$web_needed"
   printf '"moduleVersion":"%s","tailscaleVersion":"%s",' "$(json_escape "$module_version")" "$(json_escape "$engine_version")"

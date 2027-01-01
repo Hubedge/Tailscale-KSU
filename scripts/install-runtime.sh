@@ -20,10 +20,42 @@ kst_private_root || exit 1
 
 kst_install_complete() (
   prepared=$(mktemp -d "$MODDIR/.install.XXXXXX") || exit 1
+  saved="$prepared/saved"
+  entries='control.sh tailscale.sh action.sh service.sh uninstall.sh module.prop'
+  publishing=0
   committed=0
   activated=
   was_wanted=0
   cleared_flags=
+
+  # Called only from the EXIT trap.
+  # A file still in the prepared directory never replaced its destination.
+  # shellcheck disable=SC2317,SC2329
+  restore_entry() {
+    [ ! -e "$prepared/$1" ] || return 0
+    if [ -f "$saved/$1" ]; then
+      mv -f "$saved/$1" "$2"
+    else
+      rm -f "$2"
+    fi
+  }
+
+  # shellcheck disable=SC2317,SC2329
+  restore_manager() {
+    failed=0
+    for name in $entries; do
+      restore_entry "$name" "$MODDIR/$name" || failed=1
+    done
+    restore_entry service-entry.sh "$hook" || failed=1
+    if [ ! -e "$prepared/webroot" ]; then
+      mv "$MODDIR/webroot" "$prepared/webroot" || return 1
+    fi
+    if [ -d "$saved/webroot" ]; then
+      mv "$saved/webroot" "$MODDIR/webroot" || return 1
+    fi
+    return "$failed"
+  }
+
   # Invoked indirectly by the exit and signal traps.
   # shellcheck disable=SC2317,SC2329
   cleanup_install() {
@@ -34,14 +66,17 @@ kst_install_complete() (
           ln "$prepared/$flag" "$MODDIR/$flag" || kst_error "restore-$flag-failed"
         fi
       done
-      # Activation handles its own start failure. Also undo a successful
-      # start if reinstall or manager publication subsequently failed.
+      # Undo a successful start if a reinstall failed or a later switch
+      # disabled the module.
       if [ -n "$activated" ] && { [ "$was_wanted" = 0 ] || module_disabled; }; then
         kst_runtime "$activated" stop || kst_error rollback-stop-failed
       fi
-    fi
-    if [ -d "$prepared/previous-webroot" ] && [ ! -e "$MODDIR/webroot" ]; then
-      mv "$prepared/previous-webroot" "$MODDIR/webroot" || return 1
+      # If activation had to retain a newer engine, keep its complete manager
+      # view too. Otherwise undo every published entry, including the boot hook.
+      if [ "$publishing" = 1 ] && { [ -z "$existing" ] || [ "$selected" = "$existing" ] ||
+        [ "$(kst_current)" != "$selected" ]; }; then
+        restore_manager || { kst_error "manager-restore-failed; retained $prepared"; return 1; }
+      fi
     fi
     rm -rf "$prepared"
   }
@@ -64,8 +99,10 @@ kst_install_complete() (
   fi
 
   # Prepare the entire manager view before stopping or selecting any runtime.
-  for name in control.sh tailscale.sh action.sh service.sh uninstall.sh module.prop; do
+  mkdir "$saved" || exit 1
+  for name in $entries; do
     [ ! -d "$MODDIR/$name" ] && [ ! -L "$MODDIR/$name" ] || exit 1
+    if [ -e "$MODDIR/$name" ]; then ln "$MODDIR/$name" "$saved/$name" || exit 1; fi
     cp "$BUNDLE_DIR/$name" "$prepared/$name" || exit 1
     chmod 0755 "$prepared/$name" || exit 1
   done
@@ -84,6 +121,7 @@ kst_install_complete() (
   [ ! -L "$hook" ] && [ ! -d "$hook" ] || exit 1
   if [ -e "$hook" ]; then
     grep -qx '# Tailscale for KSU owned general boot script.' "$hook" || exit 1
+    cp -p "$hook" "$saved/service-entry.sh" || exit 1
   fi
   cp "$BUNDLE_DIR/scripts/service-entry.sh" "$prepared/service-entry.sh" || exit 1
   chmod 0755 "$prepared/service-entry.sh" || exit 1
@@ -94,6 +132,20 @@ kst_install_complete() (
     was_wanted=1
   fi
   selected=$(kst_checked_generation "$existing" "$BUNDLE_DIR") || exit 1
+
+  # Publish under the controller lock while current still selects the old
+  # service. A failed rename can now be undone without restarting that service
+  # or exposing its state to a newer engine.
+  publishing=1
+  for name in $entries; do
+    mv -f "$prepared/$name" "$MODDIR/$name" || exit 1
+  done
+  if [ -e "$MODDIR/webroot" ]; then
+    mv "$MODDIR/webroot" "$saved/webroot" || exit 1
+  fi
+  mv "$prepared/webroot" "$MODDIR/webroot" || exit 1
+  mv -f "$prepared/service-entry.sh" "$hook" || exit 1
+
   for flag in disable remove; do
     if [ "$prepared/$flag" -ef "$MODDIR/$flag" ]; then
       cleared_flags="$cleared_flags $flag"
@@ -110,14 +162,6 @@ kst_install_complete() (
     set_lifecycle migration-required || exit 1
   fi
 
-  for name in control.sh tailscale.sh action.sh service.sh uninstall.sh module.prop; do
-    mv -f "$prepared/$name" "$MODDIR/$name" || exit 1
-  done
-  if [ -e "$MODDIR/webroot" ]; then
-    mv "$MODDIR/webroot" "$prepared/previous-webroot" || exit 1
-  fi
-  mv "$prepared/webroot" "$MODDIR/webroot" || exit 1
-  mv -f "$prepared/service-entry.sh" "$hook" || exit 1
   kst_runtime "$selected" inotify-start || exit 1
   module_disabled && exit 1
   if [ "$wanted" = 1 ]; then rm -f "$TS_DIR/migration-awaiting-enable" || exit 1; fi

@@ -649,6 +649,33 @@ tcp_ready() {
 module_disabled() { [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; }
 daemon_running() { owned_alive "$DAEMON_PID" "$TAILSCALED_BIN" "--socket=$SOCKET_FILE"; }
 web_running() { owned_alive "$WEB_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE"; }
+
+# The PID record authenticates the CLI and its daemon socket. Check the
+# listener separately so an edited configuration or a port collision cannot
+# direct the dashboard to an unrelated loopback service.
+web_listener_ready() {
+  local pid port address inode fd
+  pid=$(read_pid "$WEB_PID") || return 1
+  port=${WEB_LISTEN#127.0.0.1:}
+  valid_number "$port" 1 65535 || return 1
+  [ "$(process_arguments "$pid" "$TAILSCALE_BIN" "--listen=$WEB_LISTEN" 2>/dev/null)" = '1 1' ] || return 1
+  # /proc/PID/net/tcp lists the whole network namespace. Match the single
+  # IPv4 LISTEN socket for 127.0.0.1 to an open descriptor of this process.
+  address=$(printf '0100007F:%04X' "$port") || return 1
+  # shellcheck disable=SC2016
+  inode=$(awk_command -v address="$address" '
+    $2 == address && $4 == "0A" { found++; inode=$10 }
+    END { if (found != 1 || inode !~ /^[1-9][0-9]*$/) exit 1; print inode }
+  ' "/proc/$pid/net/tcp" 2>/dev/null) || return 1
+  for fd in /proc/"$pid"/fd/*; do
+    [ -S "$fd" ] || continue
+    [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$inode]" ] || continue
+    tcp_ready "$WEB_LISTEN" && web_running
+    return $?
+  done
+  return 1
+}
+
 web_requested() {
   local requested
   if [ -f "$RUN_DIR/web-wanted" ]; then

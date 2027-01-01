@@ -3,7 +3,7 @@
 SCRIPT_DIR=${0%/*}
 . "$SCRIPT_DIR/common.sh"
 
-web_health() { web_running && tcp_ready "$WEB_LISTEN"; }
+web_health() { web_running && web_listener_ready; }
 web_stop() {
   stop_process_parent web || return 1
   stop_owned "$WEB_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE" || return 1

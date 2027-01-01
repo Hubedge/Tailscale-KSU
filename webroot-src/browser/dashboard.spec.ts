@@ -142,11 +142,12 @@ test("command and log failures preserve the current view and recover buttons", a
   await expect(page.locator('[data-lifecycle="running"]')).toBeVisible();
 });
 
-test("official panel navigation stays on the fixed loopback address", async ({ page }) => {
+test("official panel navigation uses the newly verified loopback address", async ({ page }) => {
   await mockBridge(page, running);
-  await page.route("http://127.0.0.1:8088/**", (route) => route.fulfill({ body: "Official panel fixture", contentType: "text/plain" }));
+  await page.evaluate((status) => { window.__kst.status = status; }, { ...running, webListen: "127.0.0.1:9099" });
+  await page.route("http://127.0.0.1:9099/**", (route) => route.fulfill({ body: "Official panel fixture", contentType: "text/plain" }));
   await page.locator('[data-action="open-panel"]').click();
-  await expect(page).toHaveURL("http://127.0.0.1:8088/");
+  await expect(page).toHaveURL("http://127.0.0.1:9099/");
 });
 
 test("opening an on-demand panel starts web without restarting the VPN", async ({ page }) => {
@@ -158,5 +159,5 @@ test("opening an on-demand panel starts web without restarting the VPN", async (
   await page.route("http://127.0.0.1:8088/**", (route) => route.fulfill({ body: "Official panel fixture", contentType: "text/plain" }));
   await page.locator('[data-action="open-panel"]').click();
   await expect(page).toHaveURL("http://127.0.0.1:8088/");
-  expect(commands).toEqual(["status-json", "web-restart", "status-json"]);
+  expect(commands).toEqual(["status-json", "status-json", "web-restart", "status-json"]);
 });

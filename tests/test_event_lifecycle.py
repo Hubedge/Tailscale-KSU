@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.runtime import mismatched_inode
 from tests.runtime.harness import ROOT
 from tests.support import replace_once
 
@@ -132,6 +133,52 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         self.eventually(lambda: (self.state / "run/lifecycle").read_text() == "disabled\n")
         assert (self.state / "run/wanted").read_text() == "0\n"
         assert self.status()["components"]["daemon"] == "stopped"
+
+    def stage_upgrade(self):
+        self.runtime.install_controller()
+        (self.runtime.bundle / "engine-version").write_text("1.102.3\n")
+        staged = Path(self.runtime.env["KST_STAGED_DIR"])
+        shutil.copytree(self.runtime.bundle, staged, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(self.mod / "control.sh", staged)
+        (staged / "module.prop").write_text("id=tailscale-ksu\nversion=2.0.0-beta.2\nversionCode=20000002\n")
+        (staged / "bundle.sha256").write_text("".join(
+            f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.relative_to(staged).as_posix()}\n"
+            for file in sorted(staged.rglob("*")) if file.is_file()
+        ))
+
+    def test_failed_upgrade_keeps_manager_disable_working_with_unresolved_web(self):
+        self.stage_upgrade()
+        self.runtime.start()
+        with mismatched_inode(self.runtime, "web"):
+            result = self.run("apply-staged")
+            assert result.returncode != 0 and "current-stop-failed" in result.stderr
+            assert (self.state / "current").resolve() == self.runtime.bundle
+            assert (self.state / "run/wanted").read_text().strip() == "1"
+            assert self.status()["components"]["daemon"] == "running"
+            assert self.status()["components"]["inotifyd"] == "running"
+
+            (self.mod / "disable").touch()
+            self.eventually(lambda: not (self.state / "run/tailscaled.pid").exists())
+            components = self.status()["components"]
+            assert components["daemon"] == "stopped"
+            assert components["web"] == "unknown"
+
+    def test_disable_during_failed_pointer_change_allows_later_enable(self):
+        self.stage_upgrade()
+        self.runtime.start()
+        # The old watcher has stopped when the controller publishes current.
+        move = self.runtime.bin / "mv"
+        move.write_text('#!/bin/sh\ncase "$*" in *" $TS_DIR/current") touch "$MODDIR/disable"; exit 47 ;; esac\n'
+                        f'exec "{shutil.which("mv")}" "$@"\n')
+        move.chmod(0o755)
+        assert self.run("apply-staged").returncode != 0
+        assert (self.state / "current").resolve() == self.runtime.bundle
+        components = self.status()["components"]
+        assert components["daemon"] == "stopped"
+        assert components["inotifyd"] == "running"
+        (self.mod / "disable").unlink()
+        self.eventually(lambda: (self.state / "run/lifecycle").read_text().strip() == "running")
+        assert self.status()["components"]["daemon"] == "running"
 
     def test_manager_enable_restores_interrupted_engine_before_start(self):
         self.runtime.install_controller()

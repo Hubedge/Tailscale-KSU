@@ -36,6 +36,12 @@ export interface RuntimeStatus {
   health: string[];
 }
 
+export function canOpenPanel(status: RuntimeStatus): boolean {
+  return status.enabled && (status.lifecycle === "running" || status.lifecycle === "degraded") &&
+    status.components.daemon === "running" && status.components.web !== "unknown" &&
+    !status.diagnostics.some(({ code }) => code === "migration-required" || code === "migration-awaiting-enable");
+}
+
 type JsonObject = Record<string, unknown>;
 
 function isObject(value: unknown): value is JsonObject {

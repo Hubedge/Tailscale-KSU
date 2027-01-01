@@ -90,7 +90,7 @@ ready() {
           fi
           return 0
         fi ;;
-      web) tcp_ready "$WEB_LISTEN" && return 0 ;;
+      web) web_listener_ready && return 0 ;;
       notify) daemon_running && return 0 ;;
       tunnel)
         if userspace_helper_ready && socket_ready; then

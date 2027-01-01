@@ -158,21 +158,48 @@ describe("dashboard actions", () => {
     expect(button("restart")?.disabled).toBe(false);
   });
 
+  it.each([
+    ["panel ownership is unknown", { ...running, components: { ...running.components, web: "unknown" } }],
+    ["the module is disabled", { ...running, enabled: false, lifecycle: "disabled" }],
+    ["the daemon stopped", { ...running, components: { ...running.components, daemon: "stopped" } }],
+  ] as const)("does not open or restart a cached panel when %s", async (_, status) => {
+    await boot();
+    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(status)));
+    button("open-panel").click();
+    await settled();
+    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual(["status-json", "status-json"]);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("面板");
+    expect(button("open-panel").disabled).toBe(true);
+  });
+
+  it("honors a disable while waiting for the on-demand panel", async () => {
+    await boot(degraded);
+    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
+      .mockResolvedValueOnce(result("web started"))
+      .mockResolvedValueOnce(result(JSON.stringify({ ...running, enabled: false, lifecycle: "disabled" })));
+    button("open-panel").click();
+    await settled();
+    expect(document.querySelector('[data-lifecycle="disabled"]')).not.toBeNull();
+    expect(button("open-panel").disabled).toBe(true);
+  });
+
   it("bounds the complete wait for the panel even when status never returns", async () => {
     await boot(degraded);
     vi.useFakeTimers();
-    vi.mocked(exec).mockResolvedValueOnce(result("web started")).mockReturnValueOnce(new Promise(() => {}));
+    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
+      .mockResolvedValueOnce(result("web started")).mockReturnValueOnce(new Promise(() => {}));
     button("open-panel").click();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("超时");
     expect(button("open-panel")?.disabled).toBe(false);
-    expect(vi.mocked(exec).mock.calls.filter(([command]) => command.endsWith(" status-json"))).toHaveLength(2);
+    expect(vi.mocked(exec).mock.calls.filter(([command]) => command.endsWith(" status-json"))).toHaveLength(3);
   });
 
   it("stops polling after the panel budget expires without restarting the VPN", async () => {
     await boot(degraded);
     vi.useFakeTimers();
-    vi.mocked(exec).mockResolvedValueOnce(result("web started")).mockResolvedValue(result(JSON.stringify(degraded)));
+    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
+      .mockResolvedValueOnce(result("web started")).mockResolvedValue(result(JSON.stringify(degraded)));
     button("open-panel").click();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("超时");

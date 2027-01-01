@@ -1,3 +1,12 @@
+v2.1.2 (unreleased)
+
+- Keep the KernelSU switch working when an upgrade cannot stop the previous
+  runtime or select its replacement.
+- Restore the previous manager files, dashboard, and boot hook if installation
+  fails while replacing them. Keep the old runtime running during this step.
+- Verify that the official panel owns its configured loopback listener before
+  opening it. Block navigation if another service occupies the port.
+
 v2.1.1 (unreleased)
 
 - Keep KernelSU switch events pending during long operations. Re-enabling after

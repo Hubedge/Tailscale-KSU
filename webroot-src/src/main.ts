@@ -16,7 +16,7 @@ import {
 } from "lucide";
 import { toast } from "kernelsu";
 import { runAction, type ModuleAction } from "./api";
-import { parseRuntimeStatus, type RuntimeStatus } from "./model";
+import { canOpenPanel, parseRuntimeStatus, type RuntimeStatus } from "./model";
 import { renderDashboard, renderLogs, renderMessage, renderEngineUpdate } from "./render";
 import { parseEngineStatus } from './engine';
 import "./styles.css";
@@ -71,10 +71,14 @@ async function execute(action: ModuleAction, remainingMs?: number): Promise<stri
   return result.stdout;
 }
 
-async function refreshStatus(): Promise<void> {
-  currentStatus = parseRuntimeStatus(await execute("status-json"));
+function showDashboard(status: RuntimeStatus): void {
+  currentStatus = status;
   renderDashboard(root, currentStatus);
   drawIcons();
+}
+
+async function refreshStatus(): Promise<void> {
+  showDashboard(parseRuntimeStatus(await execute("status-json")));
 }
 
 async function showLogs(kind: "logs" | "diagnostics"): Promise<void> {
@@ -86,24 +90,32 @@ function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }
 
-async function waitForWeb(): Promise<void> {
+async function readPanelStatus(remainingMs?: number): Promise<RuntimeStatus> {
+  const status = parseRuntimeStatus(await execute("status-json", remainingMs));
+  if (!canOpenPanel(status)) {
+    showDashboard(status);
+    throw new Error("无法确认本地面板可用，请检查服务状态和诊断");
+  }
+  return status;
+}
+
+async function waitForWeb(): Promise<RuntimeStatus> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline - 2_000) {
-    const status = parseRuntimeStatus(await execute("status-json", deadline - Date.now()));
-    currentStatus = status;
-    if (status.components.web === "running") return;
+    const status = await readPanelStatus(deadline - Date.now());
+    if (status.components.web === "running") return status;
     await delay(Math.min(500, Math.max(0, deadline - Date.now())));
   }
   throw new Error("本地面板启动超时，请刷新状态确认结果");
 }
 
 async function openPanel(): Promise<void> {
-  if (currentStatus?.components.web !== "running") {
+  let status = await readPanelStatus();
+  if (status.components.web === "stopped") {
     await execute("web-restart");
-    await waitForWeb();
+    status = await waitForWeb();
   }
-  if (!currentStatus) throw new Error("状态不可用");
-  window.location.href = currentStatus.panelURL;
+  window.location.href = status.panelURL;
 }
 
 async function handleAction(action: string): Promise<void> {

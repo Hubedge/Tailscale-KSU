@@ -1,4 +1,4 @@
-import type { ComponentState, Lifecycle, RuntimeStatus } from "./model";
+import { canOpenPanel, type ComponentState, type Lifecycle, type RuntimeStatus } from "./model";
 import type { EngineStatus } from './engine';
 
 const lifecycleLabels: Record<Lifecycle, string> = {
@@ -170,7 +170,7 @@ export function renderDashboard(root: HTMLElement, status: RuntimeStatus): void 
   addButton(secondary, "logs", "日志", "查看最近日志");
   addButton(secondary, "diagnostics", "诊断记录", "查看诊断记录");
   addButton(secondary, "migration-status", "迁移状态", "查看迁移状态");
-  addButton(secondary, "open-panel", "打开完整面板", "打开 Tailscale 完整面板").disabled = migrationRequired || awaitingEnable;
+  addButton(secondary, "open-panel", "打开完整面板", "打开 Tailscale 完整面板").disabled = !canOpenPanel(status);
   root.append(secondary);
 }
 

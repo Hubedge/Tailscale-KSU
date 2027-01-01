@@ -68,11 +68,19 @@ class TestCompleteInstall:
         assert built.returncode == 0, built.stdout + built.stderr
         return next(output.glob("Tailscale-KSU-v*.zip"))
 
-    def failed_update(self, *, disable_during_start=False):
+    def prepare_update(self):
         metadata = self.source / "module.prop"
         metadata.write_text(re.sub(r"(?m)^versionCode=(\d+)$",
                                    lambda match: f"versionCode={int(match[1]) + 1}",
                                    metadata.read_text()))
+        for name in (*HOOKS, "scripts/service-entry.sh"):
+            if name.endswith(".sh"):
+                with (self.source / name).open("a") as script:
+                    script.write("\n# updated\n")
+        (self.source / "webroot/index.html").write_text("<title>Updated WebUI</title>")
+
+    def failed_update(self, *, disable_during_start=False):
+        self.prepare_update()
         service = self.source / "tailscale/scripts/tailscale-service"
         fail = 'printf later > "$MODDIR/disable"; return 42' if disable_during_start else 'return 42'
         service.write_text(SERVICE.replace('[ ! -f "$BUNDLE_DIR/fail-start" ] || return 42', fail))
@@ -126,12 +134,25 @@ touch "$KST_ACTIVE_DIR/update"
         assert ok == (result.returncode == 0), result.stdout + result.stderr
         return result
 
+    def install_with_failed_move(self, env, archive, destination):
+        # Fail only the first move into place so rollback can use the same destination.
+        command = Path(env["KST_ACTIVE_DIR"]).parents[1] / "commands/mv"
+        command.write_text('#!/bin/sh\ncase "$*" in *" $FAIL_MOVE_TO")\n'
+                           '  mkdir "$TRACE.failed-move" 2>/dev/null && exit 47 ;;\nesac\n'
+                           f'exec "{shutil.which("mv")}" "$@"\n')
+        command.chmod(0o755)
+        self.install(dict(env, FAIL_MOVE_TO=str(destination)), archive, ok=False)
+        assert Path(env["TRACE"] + ".failed-move").is_dir()
+
     def presentation(self, env):
         active = Path(env["KST_ACTIVE_DIR"])
         files = [active / name for name in HOOKS]
         files.extend(file for file in (active / "webroot").rglob("*") if file.is_file())
-        return {file.relative_to(active).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
-                for file in files if file.exists()}
+        hashes = {file.relative_to(active).as_posix(): hashlib.sha256(file.read_bytes()).hexdigest()
+                  for file in files if file.exists()}
+        hook = Path(env["KST_SERVICE_DIR"]) / "tailscale-ksu.sh"
+        hashes["service.d/tailscale-ksu.sh"] = hashlib.sha256(hook.read_bytes()).hexdigest()
+        return hashes
 
     def assert_usable(self, env):
         active = Path(env["KST_ACTIVE_DIR"])
@@ -272,10 +293,10 @@ touch "$KST_ACTIVE_DIR/update"
     def test_foreign_general_script_blocks_install_before_runtime_changes(self):
         env = self.device("foreign-hook")
         self.install(env)
-        before = self.presentation(env)
         trace = Path(env["TRACE"]).read_bytes()
         hook = Path(env["KST_SERVICE_DIR"]) / "tailscale-ksu.sh"
         hook.write_text("#!/bin/sh\n# independently owned\n")
+        before = self.presentation(env)
         self.install(env, ok=False)
         assert before == self.presentation(env)
         assert trace == Path(env["TRACE"]).read_bytes()
@@ -356,18 +377,47 @@ touch "$KST_ACTIVE_DIR/update"
         assert (state / "run/fake-watching").is_file()
         assert not (state / "run/fake-running").exists()
 
-    def test_failed_reinstall_after_start_restores_disabled_state(self):
+    @pytest.mark.parametrize("target", ["module.prop", "webroot", "boot-hook", "current"])
+    def test_failed_update_preserves_running_generation_and_view(self, target):
+        env = self.device("failed-update-publication")
+        self.install(env)
+        active = Path(env["KST_ACTIVE_DIR"])
+        state = Path(env["TS_DIR"])
+        current = (state / "current").resolve()
+        before = self.presentation(env)
+        self.prepare_update()
+        update = self.build("update")
+
+        destination = {
+            "boot-hook": Path(env["KST_SERVICE_DIR"]) / "tailscale-ksu.sh",
+            "current": state / "current",
+        }.get(target, active / target)
+        self.install_with_failed_move(env, update, destination)
+
+        assert self.presentation(env) == before
+        assert (state / "current").resolve() == current
+        assert (state / "run/wanted").read_text().strip() == "1"
+        assert (state / "run/fake-running").is_file()
+        assert (state / "run/fake-watching").is_file()
+
+    def test_failed_first_publication_restores_manager_placeholder(self):
+        env = self.device("first-publication")
+        active = Path(env["KST_ACTIVE_DIR"])
+        hook = Path(env["KST_SERVICE_DIR"]) / "tailscale-ksu.sh"
+        self.install_with_failed_move(env, self.archive, hook)
+        assert {item.name for item in active.iterdir()} == {"module.prop", "update"}
+        assert (active / "module.prop").read_text() == "id=tailscale-ksu\n"
+        assert not hook.exists()
+        assert not (Path(env["TS_DIR"]) / "current").is_symlink()
+
+    def test_failed_reinstall_publication_restores_disabled_state(self):
         env = self.device("failed-publication")
         self.install(env)
         active = Path(env["KST_ACTIVE_DIR"])
         state = Path(env["TS_DIR"])
         (active / "disable").touch()
         subprocess.run(["sh", str(active / "control.sh"), "stop"], env=env, check=True, timeout=10)
-        command = active.parents[1] / "commands/mv"
-        command.write_text('#!/bin/sh\ncase "$*" in *service-entry.sh*) exit 47;; esac\n'
-                           f'exec "{shutil.which("mv")}" "$@"\n')
-        command.chmod(0o755)
-        self.install(env, ok=False)
+        self.install_with_failed_move(env, self.archive, Path(env["KST_SERVICE_DIR"]) / "tailscale-ksu.sh")
         assert (active / "disable").is_file()
         assert (state / "run/wanted").read_text().strip() == "0"
         assert not (state / "run/fake-running").exists()
@@ -380,4 +430,7 @@ touch "$KST_ACTIVE_DIR/update"
         (commands / "sh").symlink_to(shutil.which("mksh"))
         env["KST_BUSYBOX"] = busybox_for_runtime(commands / "busybox")
         self.install(env)
+        before = self.presentation(env)
+        self.install(env, self.failed_update(), ok=False)
+        assert self.presentation(env) == before
         self.assert_usable(env)
