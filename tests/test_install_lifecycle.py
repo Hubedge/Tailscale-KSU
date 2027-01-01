@@ -1,9 +1,7 @@
-import json
 import os
 import shutil
 import socket
 import subprocess
-import sys
 import zipfile
 from pathlib import Path
 
@@ -22,19 +20,15 @@ class TestInstallLifecycle:
         self.module = self.base / "modules/tailscale-ksu"
         self.staged = self.base / "modules_update/tailscale-ksu"
         self.state = self.base / "state"
-        self.legacy = self.base / "legacy"
-        self.old_module = self.base / "modules/magisk-tailscaled"
         self.trace = self.base / "trace"
         self.make_bundle(self.module, 20000001)
         self.env = dict(os.environ, MODDIR=str(self.module), TS_DIR=str(self.state),
-                        KST_STAGED_DIR=str(self.staged), KST_LEGACY_DIR=str(self.legacy),
-                        KST_LEGACY_MODULE=str(self.old_module), TRACE=str(self.trace))
+                        KST_STAGED_DIR=str(self.staged), TRACE=str(self.trace))
 
     def make_bundle(self, path, code, engine="1.102.3", fail=False):
         path.mkdir(parents=True, exist_ok=True)
         for name in ("control.sh", "tailscale.sh", "scripts/bundle-lib.sh", "scripts/activate-runtime.sh",
-                     "scripts/migrate-legacy.sh", "scripts/runtime-control.sh",
-                     "scripts/hot-finalize.sh",
+                     "scripts/runtime-control.sh", "scripts/hot-finalize.sh",
                      "tailscale/scripts/common.sh", "tailscale/scripts/json.awk", "tailscale/scripts/engine-lib.sh",
                      "tailscale/scripts/engine-update.sh"):
             target = path / name
@@ -89,17 +83,6 @@ class TestInstallLifecycle:
 
     def active(self):
         return (self.state / "current").resolve()
-
-    def legacy_identity(self, subdir=""):
-        source = self.legacy / subdir / "tailscaled.state"
-        source.parent.mkdir(parents=True)
-        source.write_text('{"fixture":"identity"}\n')
-        self.old_module.mkdir(parents=True)
-        (self.old_module / "disable").touch()
-        return source
-
-    def migration_status(self):
-        return json.loads(self.run_control("migration-status").stdout)["state"]
 
     def test_first_boot_creates_complete_private_generation(self):
         self.run_control("boot")
@@ -248,157 +231,21 @@ esac
         assert (self.state / "run/fake-running").is_file()
         assert (self.state / "run/activation-failure").exists()
 
-    def test_legacy_identity_blocks_automatic_start(self):
-        self.legacy_identity()
+    @pytest.mark.parametrize("command", ["migrate-legacy", "migration-status"])
+    def test_removed_import_commands_are_rejected(self, command):
+        result = self.run_control(command, ok=False)
+        assert result.returncode == 2
+        assert "unsupported-command" in result.stderr
+        assert not self.trace.exists()
+
+    def test_boot_rejects_symlinked_identity(self):
+        external = self.base / "external-state"
+        external.write_text("unrelated login")
+        self.state.mkdir()
+        (self.state / "tailscaled.state").symlink_to(external)
         self.run_control("boot", ok=False)
         assert not self.trace.exists()
-
-    def test_migration_copies_without_deleting_or_starting(self):
-        source = self.legacy_identity("tmp")
-        original = source.read_bytes()
-        assert self.migration_status() == "migration-required"
-        self.run_control("migrate-legacy")
-        assert self.migration_status() == "awaiting-enable"
-        assert original == (self.state / "tailscaled.state").read_bytes()
-        assert original == source.read_bytes()
-        assert (self.state / "tailscaled.state").stat().st_mode & 0o777 == 0o600
-        assert not self.trace.exists()
-        self.run_control("boot")
-        assert not self.trace.exists()
-
-    def test_migration_accepts_fully_removed_legacy_module(self):
-        self.legacy_identity()
-        shutil.rmtree(self.old_module)
-        self.run_control("migrate-legacy")
-        assert (self.state / "tailscaled.state").exists()
-
-    @pytest.mark.parametrize("process", ["legacy-watcher", "updated-daemon"])
-    def test_migration_rejects_running_components(self, process):
-        self.legacy_identity()
-        args = (["inotifyd", "tailscaled.inotify", str(self.old_module)] if process == "legacy-watcher"
-                else [str(self.state / "engines/selected/bin/tailscaled")])
-        running = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", *args])
-        try:
-            self.run_control("migrate-legacy", ok=False)
-            assert not (self.state / "tailscaled.state").exists()
-        finally:
-            running.terminate()
-            running.wait(timeout=5)
-
-    def test_migration_allows_stopped_selected_generation_controller(self):
-        self.run_control("boot")
-        self.run_control("stop")
-        self.legacy_identity()
-        self.run_control("migrate-legacy")
-        assert (self.state / "tailscaled.state").exists()
-
-    def test_migration_cleanup_failure_does_not_block_committed_identity(self):
-        self.legacy_identity()
-        commands = self.base / "commands"
-        commands.mkdir()
-        remove = commands / "rm"
-        remove.write_text('#!/bin/sh\ncase "$2" in */.migration-complete.*|*/migration.pending) exit 44;; esac\n'
-                          f'exec "{shutil.which("rm")}" "$@"\n')
-        remove.chmod(0o755)
-        self.env["PATH"] = str(commands) + ":" + os.environ["PATH"]
-        self.run_control("migrate-legacy")
-        assert (self.state / "tailscaled.state").is_file()
-        assert not (self.state / "migration.pending").exists()
-
-    def interrupt_identity_publication(self, *, with_config=True):
-        original = self.legacy_identity().read_bytes()
-        if with_config:
-            (self.legacy / "config").mkdir()
-            (self.legacy / "config/module.conf").write_text("MODE=native\n")
-        commands = self.base / "commands"
-        commands.mkdir()
-        link = commands / "ln"
-        link.write_text('#!/bin/sh\ncase "$2" in */tailscaled.state) exit 43;; esac\n'
-                        f'exec "{shutil.which("ln")}" "$@"\n')
-        link.chmod(0o755)
-        self.env["PATH"] = str(commands) + ":" + os.environ["PATH"]
-        self.run_control("migrate-legacy", ok=False)
-        assert not (self.state / "tailscaled.state").exists()
-        if with_config:
-            assert (self.state / "config/module.conf").read_text() == "MODE=native\n"
-        self.env["PATH"] = os.environ["PATH"]
-        assert self.migration_status() == "migration-incomplete"
-        return original
-
-    def test_interrupted_migration_can_finish_after_loss_of_legacy_data(self):
-        original = self.interrupt_identity_publication()
-        shutil.rmtree(self.legacy)
-        self.run_control("migrate-legacy")
-        assert original == (self.state / "tailscaled.state").read_bytes()
-        assert (self.state / "config/module.conf").read_text() == "MODE=native\n"
-        assert not (self.state / "migration.pending").exists()
-        assert self.migration_status() == "awaiting-enable"
-        assert not self.trace.exists()
-
-    @pytest.mark.parametrize("change", [
-        "config/module.conf", "migration.pending/tailscaled.state", "migration.pending/module.conf",
-    ])
-    def test_interrupted_migration_rejects_changed_or_unjournaled_data(self, change):
-        extra_config = change == "migration.pending/module.conf"
-        self.interrupt_identity_publication(with_config=not extra_config)
-        changed = self.state / change
-        changed.write_text("MODE=userspace\n")
-        self.run_control("migrate-legacy", ok=False)
-        assert changed.read_text() == "MODE=userspace\n"
-        assert not (self.state / "tailscaled.state").exists()
-        if extra_config:
-            assert not (self.state / "config/module.conf").exists()
-        else:
-            assert (self.state / "migration.pending/module.conf").read_text() == "MODE=native\n"
-        assert self.migration_status() == "migration-incomplete"
-
-    def test_migration_requires_disabled_legacy_module(self):
-        self.legacy_identity()
-        (self.old_module / "disable").unlink()
-        self.run_control("migrate-legacy", ok=False)
-        assert not (self.state / "tailscaled.state").exists()
-
-    @pytest.mark.parametrize("name", ["tailscaled.state", "config/module.conf"])
-    def test_migration_does_not_overwrite_existing_files(self, name):
-        self.legacy_identity()
-        (self.legacy / "config").mkdir()
-        (self.legacy / "config/module.conf").write_text("MODE=native\n")
-        destination = self.state / name
-        destination.parent.mkdir(parents=True)
-        destination.write_text("existing")
-        self.run_control("migrate-legacy", ok=False)
-        assert destination.read_text() == "existing"
-        assert not (self.state / "migration.pending").exists()
-
-    def test_migration_never_executes_legacy_configuration(self):
-        self.legacy_identity()
-        (self.legacy / "config").mkdir()
-        sentinel = self.base / "should-not-exist"
-        (self.legacy / "config/module.conf").write_text(f"MODE=native\nCONTROL_PROXY=$(touch {sentinel})\n")
-        self.run_control("migrate-legacy", ok=False)
-        assert not sentinel.exists()
-        assert not (self.state / "tailscaled.state").exists()
-
-    @pytest.mark.parametrize("destination", [False, True])
-    def test_migration_and_start_reject_symlink_state(self, destination):
-        source = self.legacy_identity()
-        if destination:
-            self.state.mkdir()
-            (self.state / "tailscaled.state").symlink_to(source)
-        else:
-            copy = self.base / "external-state"
-            source.rename(copy)
-            source.symlink_to(copy)
-        self.run_control("migrate-legacy", ok=False)
-        self.run_control("boot", ok=False)
-        assert not self.trace.exists()
-
-    def test_migration_rejects_out_of_range_configuration_before_copy(self):
-        self.legacy_identity()
-        (self.legacy / "config").mkdir()
-        (self.legacy / "config/module.conf").write_text("MODE=native\nTAILSCALE_PORT=999999\n")
-        self.run_control("migrate-legacy", ok=False)
-        assert not (self.state / "tailscaled.state").exists()
+        assert external.read_text() == "unrelated login"
 
     def test_real_zip_failed_activation_preserves_running_generation_and_view(self):
         self.run_control("boot")

@@ -165,18 +165,12 @@ class TestRuntimeBehavior(RuntimeHarness):
             time.sleep(0.1)
         assert self.status()['components']['daemon'] == 'running'
 
-    def test_in_progress_migration_blocks_start_and_is_visible(self):
+    def test_unfinished_import_never_starts_an_identity(self):
         self.install_controller()
         (self.state / 'migration.pending').mkdir()
-        (self.state / 'tailscaled.state').write_text('IMPORTED')
-        (self.state / 'migration-awaiting-enable').touch()
-        assert self.status()['lifecycle'] == 'migration-required'
-        assert self.run_command('enable').returncode != 0
+        for command in ('boot', 'enable'):
+            assert self.run_command(command).returncode != 0
         assert not (self.root / 'starts').exists()
-        (self.mod / 'disable').touch()
-        disabled = self.status()
-        assert disabled['lifecycle'] == 'disabled'
-        assert 'migration-required' in {item['code'] for item in disabled['diagnostics']}
 
     def test_engine_recovery_preserves_conflicting_migration_and_snapshot(self):
         self.install_controller()
@@ -196,13 +190,15 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert (journal / 'tailscaled.state').read_text() == 'SAVED'
         assert not (self.root / 'starts').exists()
 
-    def test_migration_waits_for_enable_and_preserves_preferences(self):
+    @pytest.mark.parametrize('imported', [False, True])
+    def test_old_login_choice_requires_explicit_enable(self, imported):
         self.install_controller()
-        (self.state / 'tailscaled.state').write_text('IMPORTED')
-        (self.state / 'migration-origin').touch()
-        awaiting = self.state / 'migration-awaiting-enable'
+        if imported:
+            (self.state / 'tailscaled.state').write_text('IMPORTED')
+            (self.state / 'migration-origin').touch()
+            (self.state / 'fresh-defaults.pending').touch()
+        awaiting = self.state / ('migration-awaiting-enable' if imported else 'awaiting-enable')
         awaiting.touch()
-        (self.state / 'fresh-defaults.pending').touch()
         assert self.run_command('toggle').returncode == 0
         assert (self.mod / 'disable').exists()
         (self.mod / 'disable').unlink()
@@ -210,14 +206,14 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert self.run_command('boot').returncode == 0
         assert self.run_command('start').returncode != 0
         assert self.run_command('restart').returncode != 0
-        assert 'migration-awaiting-enable' in {item['code'] for item in self.status()['diagnostics']}
+        assert 'awaiting-enable' in {item['code'] for item in self.status()['diagnostics']}
         assert not (self.root / 'starts').exists()
         assert awaiting.exists()
         result = self.run_command('enable')
         assert result.returncode == 0, result.stderr
         assert self.status()['components']['daemon'] == 'running'
         assert not awaiting.exists()
-        assert not (self.root / 'sets').exists()
+        assert (self.root / 'sets').exists() == (not imported)
 
     def test_pid_starttime_prevents_reused_pid_termination(self):
         proc = subprocess.Popen(['sleep', '30'])

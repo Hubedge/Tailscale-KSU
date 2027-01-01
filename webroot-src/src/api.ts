@@ -7,7 +7,6 @@ const TIMEOUT_SECONDS = {
   restart: 90,
   logs: 40,
   "web-restart": 90,
-  "migrate-legacy": 90,
   "engine-status": 90,
   "engine-check": 90,
   "engine-prepare": 180,

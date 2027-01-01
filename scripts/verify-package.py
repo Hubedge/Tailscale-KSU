@@ -21,7 +21,6 @@ REQUIRED_ENTRIES = {
     "scripts/runtime-control.sh",
     "scripts/install-runtime.sh",
     "scripts/activate-runtime.sh",
-    "scripts/migrate-legacy.sh",
     "scripts/hot-finalize.sh",
     "customize.sh",
     "service.sh",

@@ -3,7 +3,6 @@ import needsLogin from "./fixtures/needs-login.json";
 import running from "./fixtures/running.json";
 import stopped from "./fixtures/stopped.json";
 import degraded from "./fixtures/degraded.json";
-import migration from "./fixtures/migration-required.json";
 import { parseRuntimeStatus } from "./model";
 
 describe("parseRuntimeStatus", () => {
@@ -95,9 +94,10 @@ describe("parseRuntimeStatus", () => {
     });
   });
 
-  it("keeps migration intent distinct from running and permits absent runtime metadata", () => {
-    expect(parseRuntimeStatus(JSON.stringify(migration))).toMatchObject({
-      enabled: true, lifecycle: "migration-required", backendState: "Unknown",
+  it("permits a stopped service with no active runtime metadata", () => {
+    const status = { ...stopped, enabled: true, lifecycle: "stopped", runtime: { ...stopped.runtime, activeVersion: null } };
+    expect(parseRuntimeStatus(JSON.stringify(status))).toMatchObject({
+      enabled: true, lifecycle: "stopped", backendState: "Unknown",
       runtime: { activeVersion: null }, hostname: null,
     });
   });

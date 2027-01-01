@@ -20,7 +20,6 @@ def source_entries() -> dict[str, bytes]:
         "scripts/runtime-control.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/install-runtime.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/activate-runtime.sh": b"#!/system/bin/sh\nexit 0\n",
-        "scripts/migrate-legacy.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/hot-finalize.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/service-entry.sh": b"#!/system/bin/sh\n# Tailscale for KSU owned general boot script.\nexit 0\n",
         "customize.sh": b"#!/system/bin/sh\nexit 0\n",

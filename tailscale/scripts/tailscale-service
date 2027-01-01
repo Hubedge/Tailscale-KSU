@@ -22,7 +22,8 @@ runtime_stop() {
 
 runtime_start() {
   if module_disabled; then echo 'Tailscale module is disabled' >&2; return 1; fi
-  identity_allows_start "${1:-}" || { echo "$MIGRATION_STATE" >&2; return 1; }
+  identity_ready || return 1
+  if awaiting_enable && [ "${1:-}" != enable ]; then echo awaiting-enable >&2; return 1; fi
   inotify_start || { echo 'inotifyd startup failed' >&2; return 1; }
   printf '1\n' > "$RUN_DIR/wanted"
   remember_module_state enabled
@@ -47,8 +48,8 @@ runtime_start() {
 
 runtime_enable() {
   rm -f "$MODDIR/disable" && runtime_start enable || return 1
-  if [ "$MIGRATION_STATE" = awaiting-enable ]; then
-    rm -f "$TS_DIR/migration-awaiting-enable" || { runtime_stop; return 1; }
+  if awaiting_enable; then
+    rm -f "$TS_DIR/awaiting-enable" "$TS_DIR/migration-awaiting-enable" || { runtime_stop; return 1; }
   fi
 }
 runtime_disable() { : > "$MODDIR/disable" && runtime_stop disabled && set_lifecycle disabled; }
@@ -77,7 +78,7 @@ module_event() {
     runtime_stop disabled && set_lifecycle disabled
   else
     # Check current flags rather than replaying queued filesystem transitions.
-    if ! identity_allows_start; then remember_module_state; return 0; fi
+    if awaiting_enable; then remember_module_state; return 0; fi
     if [ -d "$TS_DIR/engine-transaction" ]; then
       # The controller restores the identity and reselects the previous
       # engine before starting a fresh service process under this same lock.
@@ -99,7 +100,6 @@ version_json() {
 status_json() {
   local enabled=true inotify=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 failure peers_omitted=false
   local tailscale_status=null tailscale_prefs=null module_version engine_version warning health saved netfilter web_needed=false
-  local needs_migration=false
   DIAGNOSTICS=
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
@@ -176,17 +176,10 @@ status_json() {
   fi
   module_disabled && enabled=false
   saved=$(sed -n '1p' "$RUN_DIR/lifecycle" 2>/dev/null)
-  # A disabled module still needs the explicit migration prompt before Enable.
-  read_migration_state
-  case "$MIGRATION_STATE" in
-    migration-required|migration-incomplete)
-      needs_migration=true
-      diagnostic migration-required warning 'Legacy identity requires explicit migration' ;;
-    awaiting-enable)
-      diagnostic migration-awaiting-enable info 'Migrated identity is preserved. Choose Enable in the dashboard or run control.sh enable' ;;
-  esac
+  if awaiting_enable; then
+    diagnostic awaiting-enable info 'Choose Enable to start Tailscale. If you have no login here, sign in through the local panel.'
+  fi
   if [ "$enabled" = false ]; then lifecycle=disabled
-  elif [ "$needs_migration" = true ]; then lifecycle=migration-required
   elif [ "$config_ok" = 0 ] || [ ! -x "$TAILSCALED_BIN" ]; then lifecycle=failed
   elif [ "$daemon" = running ]; then
     lifecycle=running

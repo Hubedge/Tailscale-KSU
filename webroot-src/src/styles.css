@@ -19,7 +19,7 @@ h1 { margin: 0; overflow-wrap: anywhere; font-size: 22px; line-height: 1.3; lett
 .device-name { margin: 8px 0 0; font-size: 15px; overflow-wrap: anywhere; }
 .backend-state { margin: 8px 0 0; color: #596068; font-size: 13px; }
 .backend-state[data-lifecycle="running"] { color: #087b58; }
-.backend-state[data-lifecycle="degraded"], .backend-state[data-lifecycle="migration-required"] { color: #936200; }
+.backend-state[data-lifecycle="degraded"] { color: #936200; }
 .backend-state[data-lifecycle="failed"] { color: #b03938; }
 
 section { padding: 18px 2px; border-bottom: 1px solid #dadddf; }
@@ -75,7 +75,7 @@ pre { max-height: 62vh; margin: 20px 0 0; overflow: auto; border: 1px solid #d5d
   pre { border-color: #465356; background: #0e1213; }
   .component-row[data-state="running"] .component-value, .backend-state[data-lifecycle="running"] { color: #55c49a; }
   .component-row[data-state="idle"] .component-value { color: #a6adb3; }
-  .component-row[data-state="unknown"] .component-value, .backend-state[data-lifecycle="degraded"], .backend-state[data-lifecycle="migration-required"], .upstream-health { color: #e0b453; }
+  .component-row[data-state="unknown"] .component-value, .backend-state[data-lifecycle="degraded"], .upstream-health { color: #e0b453; }
   .component-row[data-state="stopped"] .component-value, .backend-state[data-lifecycle="failed"], .notice[role="alert"] { color: #ef9494; }
   .notice { color: #a5c9e8; }
 }

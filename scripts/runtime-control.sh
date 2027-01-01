@@ -12,7 +12,6 @@ export BUNDLE_DIR
 kst_private_root || exit 1
 . "$BUNDLE_DIR/tailscale/scripts/common.sh"
 . "$BUNDLE_DIR/scripts/activate-runtime.sh"
-. "$BUNDLE_DIR/scripts/migrate-legacy.sh"
 . "$BUNDLE_DIR/tailscale/scripts/engine-update.sh"
 
 # Invoked indirectly by with_control_lock.
@@ -41,8 +40,6 @@ kst_dispatch() {
     engine-apply) engine_apply ;;
     engine-status) engine_status ;;
     engine-recover) engine_recover ;;
-    migration-status) kst_migration_status ;;
-    migrate-legacy) kst_migrate_legacy ;;
     boot)
       engine_recover || return 1
       if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
@@ -50,11 +47,8 @@ kst_dispatch() {
         set_lifecycle disabled
         return 0
       fi
-      if ! identity_allows_start; then
-        [ "$MIGRATION_STATE" = awaiting-enable ] && return 0
-        kst_error "$MIGRATION_STATE"
-        return 1
-      fi
+      identity_ready || return 1
+      awaiting_enable && return 0
       existing=$(kst_current) || return 1
       manager_version=$(sed -n 's/^versionCode=//p' "$BUNDLE_DIR/module.prop" 2>/dev/null | head -n 1)
       current_version=$(sed -n 's/^versionCode=//p' "$existing/module.prop" 2>/dev/null | head -n 1)
@@ -70,7 +64,8 @@ kst_dispatch() {
       ;;
     start|enable|restart|toggle)
       engine_recover || return 1
-      identity_allows_start "$1" || { kst_error "$MIGRATION_STATE"; return 1; }
+      identity_ready || return 1
+      if awaiting_enable && [ "$1" != enable ]; then kst_error awaiting-enable; return 1; fi
       kst_prepare_initial || return 1
       kst_runtime "$(kst_current)" "$1"
       ;;

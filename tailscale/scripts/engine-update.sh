@@ -90,12 +90,9 @@ engine_recover() {
   [ -n "$old" ] || return 1
   wanted=$(cat "$journal/wanted") || return 1
   case "$wanted" in 0|1) ;; *) return 1 ;; esac
-  # Older versions could import after an engine snapshot recorded no state.
-  # A migration owns the destination until Enable. Retain conflicting copies.
-  read_migration_state
-  case "$MIGRATION_STATE" in
-    migration-incomplete|awaiting-enable) restore=0; wanted=0 ;;
-  esac
+  # An earlier engine snapshot may predate an explicitly selected login.
+  identity_ready || return 1
+  if awaiting_enable; then restore=0; wanted=0; fi
   if [ -f "$journal/snapshot-ready" ] && [ -f "$journal/state-existed" ]; then
     [ -f "$journal/tailscaled.state" ] || return 1
     if [ "$restore" = 0 ] && ! cmp -s "$journal/tailscaled.state" "$STATE_FILE"; then
@@ -112,7 +109,7 @@ engine_recover() {
       cp -p "$journal/tailscaled.state" "$STATE_FILE.restore" && mv -f "$STATE_FILE.restore" "$STATE_FILE" || return 1
     else rm -f "$STATE_FILE"; fi
   fi
-  if [ "$wanted" = 1 ] && [ ! -f "$journal/no-restart" ] && ! module_disabled && identity_allows_start; then
+  if [ "$wanted" = 1 ] && [ ! -f "$journal/no-restart" ] && ! module_disabled; then
     kst_runtime "$runtime" start >/dev/null || return 1
   fi
   engine_finish_transaction

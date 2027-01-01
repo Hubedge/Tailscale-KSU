@@ -4,7 +4,6 @@ import {
   Copy,
   createIcons,
   ExternalLink,
-  Import,
   Power,
   PowerOff,
   RefreshCw,
@@ -28,7 +27,7 @@ const idleDisabled = new WeakMap<HTMLButtonElement, boolean>();
 
 function drawIcons(): void {
   createIcons({
-    icons: { ArrowLeft, Circle, Copy, ExternalLink, Import, Power, PowerOff, RefreshCw, RotateCw, ScrollText },
+    icons: { ArrowLeft, Circle, Copy, ExternalLink, Power, PowerOff, RefreshCw, RotateCw, ScrollText },
     attrs: { "stroke-width": 2, width: 18, height: 18 },
   });
 }
@@ -94,7 +93,6 @@ async function openPanel(): Promise<void> {
 async function handleAction(action: string): Promise<void> {
   if (busy) return;
   if (action === 'engine-apply' && !window.confirm('应用已校验的 Tailscale 引擎？服务会短暂重启，登录与配置保留。')) return;
-  if (action === "migrate-legacy" && !window.confirm("迁移旧模块身份？\n请先禁用旧模块并停止两边的服务和旧模块监听器。首次迁移要求新模块还没有身份。若迁移中断，将校验已保存的副本并继续。旧文件会保留，完成后需单独启用。")) return;
   setBusy(true);
   announce("处理中");
   try {
@@ -133,7 +131,6 @@ async function handleAction(action: string): Promise<void> {
       case "enable":
       case "disable":
       case "restart":
-      case "migrate-legacy":
         await execute(action);
         showDashboard(await readStatus());
         break;

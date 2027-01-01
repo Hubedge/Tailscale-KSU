@@ -1,5 +1,5 @@
 export type ComponentState = "running" | "stopped" | "unknown";
-const LIFECYCLES = ["disabled", "stopped", "starting", "running", "degraded", "failed", "migration-required"] as const;
+const LIFECYCLES = ["disabled", "stopped", "starting", "running", "degraded", "failed"] as const;
 export type Lifecycle = typeof LIFECYCLES[number];
 
 export interface Diagnostic {
@@ -36,10 +36,13 @@ export interface RuntimeStatus {
   health: string[];
 }
 
+export function requiresEnable(status: RuntimeStatus): boolean {
+  return !status.enabled || status.diagnostics.some(({ code }) => code === "awaiting-enable");
+}
+
 export function canRequestPanel(status: RuntimeStatus): boolean {
-  return status.enabled && (status.lifecycle === "running" || status.lifecycle === "degraded") &&
-    status.components.daemon === "running" && status.components.web !== "unknown" &&
-    !status.diagnostics.some(({ code }) => code === "migration-required" || code === "migration-awaiting-enable");
+  return !requiresEnable(status) && (status.lifecycle === "running" || status.lifecycle === "degraded") &&
+    status.components.daemon === "running" && status.components.web !== "unknown";
 }
 
 type JsonObject = Record<string, unknown>;

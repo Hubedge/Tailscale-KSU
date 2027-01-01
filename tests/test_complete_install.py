@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.runtime import busybox_for_runtime
-from tests.support.package import build, make_source
+from tests.support.package import build, make_source, write_bundle_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOKS = ("control.sh", "tailscale.sh", "action.sh", "service.sh", "uninstall.sh", "module.prop")
@@ -103,8 +103,7 @@ class TestCompleteInstall:
             (commands / "chown").chmod(0o755)
         return dict(os.environ, KST_ACTIVE_DIR=str(active), MODDIR=str(active),
                     KST_SERVICE_DIR=str(base / "service.d"),
-                    TS_DIR=str(base / "state"), KST_LEGACY_DIR=str(base / "legacy"),
-                    KST_LEGACY_MODULE=str(base / "modules/magisk-tailscaled"),
+                    TS_DIR=str(base / "state"),
                     MODPATH=str(base / "modules_update/tailscale-ksu"),
                     KST_STAGED_DIR=str(base / "modules_update/tailscale-ksu"),
                     TRACE=str(base / "trace"), BOOTMODE="true", ARCH="arm64",
@@ -217,9 +216,6 @@ touch "$KST_ACTIVE_DIR/update"
         config = b"MODE=userspace\nDEVICE_HOSTNAME=unchanged\n"
         (state / "tailscaled.state").write_bytes(identity)
         (state / "config/module.conf").write_bytes(config)
-        legacy = Path(env["KST_LEGACY_DIR"])
-        legacy.mkdir()
-        (legacy / "tailscaled.state").write_bytes(b"legacy identity must not replace the selected identity")
         self.install(env)
         before = (state / "current").resolve()
         (state / "run/fake-running").unlink()
@@ -236,59 +232,89 @@ touch "$KST_ACTIVE_DIR/update"
         assert not (active / "remove").exists()
         assert not (active / "webroot/obsolete.js").exists()
 
-    @pytest.mark.parametrize("expected", ["migration-required", "migration-incomplete", "awaiting-enable"])
-    def test_install_preserves_migration_and_keeps_manager_available(self, expected):
-        env = self.device(expected)
+    def test_fresh_install_ignores_other_modules_login(self):
+        env = self.device("fresh")
+        legacy = self.base / "fresh/tailscale"
+        (legacy / "tmp").mkdir(parents=True)
+        old = legacy / "tmp/tailscaled.state"
+        old.write_text("unrelated login")
+        self.install(dict(env, KST_LEGACY_DIR=str(legacy)))
         state = Path(env["TS_DIR"])
-        active = Path(env["KST_ACTIVE_DIR"])
-        legacy = Path(env["KST_LEGACY_DIR"]) / "tmp/tailscaled.state"
-        old = Path(env["KST_LEGACY_MODULE"])
-        old.mkdir()
-        (old / "control.sh").write_text('#!/bin/sh\ntouch "$TRACE.legacy"\n')
-        original = b'{"fixture":"legacy-identity"}\n'
-        if expected == "migration-required":
-            legacy.parent.mkdir(parents=True)
-            legacy.write_bytes(original)
-        else:
-            (state / "config").mkdir(parents=True)
-            (state / "config/module.conf").write_text("DEVICE_HOSTNAME=migrated\n")
-            (state / "migration-origin").write_text("legacy-copy-preserve-prefs\n")
-            (state / "migration-awaiting-enable").touch()
-            (state / "tailscaled.state").write_bytes(original)
-            if expected == "migration-incomplete":
-                (state / "migration.pending").mkdir()
+        assert (state / "run/fake-running").exists()
+        assert not (state / "tailscaled.state").exists()
+        assert old.read_text() == "unrelated login"
+
+    @pytest.mark.parametrize("published", [False, True])
+    def test_unfinished_import_keeps_previous_controller_and_data(self, published):
+        env = self.device("unfinished")
         self.install(env)
-        if expected == "awaiting-enable":
-            self.install(env)
-            # An older importer could publish the identity after a stopped
-            # engine transaction had taken a snapshot without one.
-            journal = state / "engine-transaction"
-            journal.mkdir()
-            (journal / "previous").write_text("bundled\n")
-            (journal / "wanted").write_text("0\n")
-            (journal / "snapshot-ready").touch()
-            self.prepare_update()
-            self.install(env, self.build("update"))
-            assert not journal.exists()
-        assert (state / "current").is_symlink()
-        assert (active / "webroot/index.html").is_file()
-        status = subprocess.run(["sh", str(active / "control.sh"), "migration-status"], env=env,
-                                capture_output=True, text=True, timeout=10, check=True)
-        assert json.loads(status.stdout)["state"] == expected
+        state = Path(env["TS_DIR"])
+        current = (state / "current").resolve()
+        before = self.presentation(env)
+        trace = Path(env["TRACE"]).read_bytes()
+        pending = state / "migration.pending"
+        pending.mkdir()
+        (pending / "tailscaled.state").write_text("saved")
+        if published:
+            (state / "tailscaled.state").write_text("published")
+            (state / "migration-awaiting-enable").touch()
+        (state / "config/module.conf").write_text("MODE=native\n")
+        self.prepare_update()
+        result = self.install(env, self.build("update"), ok=False)
+        assert "Unfinished identity import" in result.stderr
+        assert (state / "current").resolve() == current
+        assert self.presentation(env) == before
+        assert Path(env["TRACE"]).read_bytes() == trace
+        assert (pending / "tailscaled.state").read_text() == "saved"
+        assert (state / "config/module.conf").read_text() == "MODE=native\n"
+        if published:
+            assert (state / "tailscaled.state").read_text() == "published"
+        else:
+            assert not (state / "tailscaled.state").exists()
+
+    def test_upgrade_from_unresolved_login_waits_for_enable(self):
+        env = self.device("no-login")
+        self.install(env)
+        state = Path(env["TS_DIR"])
+        # Simulate the previous importer-capable generation waiting for a choice.
+        (state / "current/scripts/migrate-legacy.sh").write_text("exit 91\n")
+        write_bundle_manifest((state / "current").resolve())
+        (state / "run/wanted").write_text("0\n")
+        (state / "run/fake-running").unlink()
+        Path(env["TRACE"]).write_text("")
+        self.prepare_update()
+        update = self.build("update")
+        self.install_with_failed_move(env, update, state / "current")
+        assert not (state / "awaiting-enable").exists()
+        self.install(env, update)
+        assert (state / "awaiting-enable").exists()
+        assert ":start\n" not in Path(env["TRACE"]).read_text()
+        assert not (state / "tailscaled.state").exists()
+
+    def test_upgrade_preserves_login_awaiting_enable_during_engine_recovery(self):
+        env = self.device("awaiting-enable")
+        state = Path(env["TS_DIR"])
+        (state / "config").mkdir(parents=True)
+        (state / "config/module.conf").write_text("DEVICE_HOSTNAME=migrated\n")
+        (state / "migration-origin").write_text("legacy-copy-preserve-prefs\n")
+        (state / "migration-awaiting-enable").touch()
+        (state / "tailscaled.state").write_text("imported")
+        self.install(env)
+        # The snapshot predates the old import and recorded no identity.
+        journal = state / "engine-transaction"
+        journal.mkdir()
+        (journal / "previous").write_text("bundled\n")
+        (journal / "wanted").write_text("0\n")
+        (journal / "snapshot-ready").touch()
+        self.prepare_update()
+        self.install(env, self.build("update"))
+        assert not journal.exists()
         assert (state / "run/fake-watching").exists()
         assert ":start\n" not in Path(env["TRACE"]).read_text()
-        assert not (state / "run/fake-running").exists()
-        assert not Path(env["TRACE"] + ".legacy").exists()
-        assert not (old / "disable").exists()
-        assert not (old / "remove").exists()
-        if expected == "migration-required":
-            assert original == legacy.read_bytes()
-            assert not (state / "tailscaled.state").exists()
-        else:
-            assert (state / "migration-awaiting-enable").is_file()
-            assert (state / "migration-origin").read_text() == "legacy-copy-preserve-prefs\n"
-            assert (state / "config/module.conf").read_text() == "DEVICE_HOSTNAME=migrated\n"
-            assert (state / "tailscaled.state").read_bytes() == original
+        assert (state / "migration-awaiting-enable").is_file()
+        assert (state / "migration-origin").is_file()
+        assert (state / "config/module.conf").read_text() == "DEVICE_HOSTNAME=migrated\n"
+        assert (state / "tailscaled.state").read_text() == "imported"
 
     def test_tampered_zip_preserves_active_presentation_and_runtime(self):
         env = self.device("tamper")

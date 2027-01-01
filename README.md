@@ -19,8 +19,6 @@ an on-demand web panel, and automatic recovery that respects Stop and Disable.
 | Architectures | ARM and ARM64 |
 | Primary manager | KernelSU with WebUI support |
 | Persistent data | `/data/adb/tailscale-ksu` |
-| Legacy ID | `magisk-tailscaled` |
-| Legacy data | `/data/adb/tailscale` (read only during explicit migration) |
 
 Device testing targets the maintainer's OnePlus PKX110 and Xiaomi nezha. Package
 validation and host tests do not establish broad Android, Magisk, APatch, or
@@ -40,10 +38,10 @@ The installer verifies and activates the complete runtime. Existing
 or Android reboot is required. Reopen an already-open Details page after
 installing to load its updated assets.
 
-For an old `magisk-tailscaled` login, stop and disable the old module first, then
-use **Migrate legacy identity** in the new module. Migration is explicit,
-copy-only, and leaves the old data untouched. See the
-[usage guide](docs/usage.md#legacy-migration).
+Switching from another module? Stop and disable it first, then sign in again
+in the official panel. Tailscale for KSU leaves the other module's files
+untouched. If you started an import in an earlier version, see the
+[upgrade instructions](docs/usage.md#switching-from-another-module).
 
 ## Use and updates
 

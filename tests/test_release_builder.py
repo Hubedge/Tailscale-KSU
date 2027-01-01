@@ -17,9 +17,10 @@ class TestReleaseBuilder:
         first = temp / "first"
         second = temp / "second"
         make_source(source)
-        # Catalog metadata, including a stale legacy file, stays out of packages.
+        # Catalog metadata and leftover scripts stay out of packages.
         (source / "module.yaml").write_bytes((ROOT / "module.yaml").read_bytes())
         (source / "module.json").write_text('{"metamodule":false}\n')
+        (source / "scripts/migrate-legacy.sh").write_text("#!/system/bin/sh\nexit 1\n")
         customize_before = (source / "customize.sh").read_bytes()
 
         first_result = build(source, first)
@@ -59,6 +60,7 @@ class TestReleaseBuilder:
                 assert "META-INF/com/google/android/update-binary" in names
                 assert "module.json" not in names
                 assert "module.yaml" not in names
+                assert "scripts/migrate-legacy.sh" not in names
                 for license_file in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt"):
                     assert archive.read(license_file) == (source / license_file).read_bytes()
                 architectures = ("arm", "arm64") if arch == "all" else (arch,)

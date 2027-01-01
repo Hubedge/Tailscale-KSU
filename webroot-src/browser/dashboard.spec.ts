@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import running from "../src/fixtures/running.json" with { type: "json" };
 import degraded from "../src/fixtures/degraded.json" with { type: "json" };
 import needsLogin from "../src/fixtures/needs-login.json" with { type: "json" };
-import migration from "../src/fixtures/migration-required.json" with { type: "json" };
+import stopped from "../src/fixtures/stopped.json" with { type: "json" };
 
 interface Fixture {
   status: unknown;
@@ -28,11 +28,6 @@ async function mockBridge(page: Page, status: unknown, afterWebStart: unknown = 
         if (action === 'engine-prepare' || (action === 'engine-status' && fixture.prepared)) output = '{"current":"1.104.2","latest":"1.106.0","staged":"1.106.0"}';
         if (action === 'engine-apply') output = '{"current":"1.106.0","latest":"1.106.0","staged":""}';
         if (action === "logs") output = '<script>bad()</script>\nfixture log line';
-        if (action === "migrate-legacy") fixture.status = {
-          ...running, lifecycle: "stopped", tailscale: null, prefs: null,
-          components: { inotifyd: "running", daemon: "stopped", dataPlane: "stopped", web: "stopped" },
-          diagnostics: [{ code: "migration-awaiting-enable", severity: "info", message: "Choose Enable to start the migrated identity" }],
-        };
         if (action === "enable") fixture.status = running;
         if (action === "web-restart") fixture.status = afterWebStart;
         const error = fixture.failures[action];
@@ -73,11 +68,6 @@ test("dashboard layouts", { tag: "@layout" }, async ({ page }, info) => {
   await checkLayout(page);
   await page.screenshot({ path: info.outputPath("degraded.png"), fullPage: true });
 
-  await page.evaluate((status) => { window.__kst.status = status; }, migration);
-  await page.locator('[data-action="refresh"]').click();
-  await expect(page.locator('[data-action="migrate-legacy"]')).toBeVisible();
-  await checkLayout(page);
-  await page.screenshot({ path: info.outputPath("migration.png"), fullPage: true });
   expect(errors).toEqual([]);
 });
 
@@ -113,18 +103,17 @@ test("engine update requires explicit apply after download", async ({ page }) =>
   await expect(page.getByText("重新下载并校验")).toBeVisible();
 });
 
-test("explicit migration waits for a separate enable", async ({ page }) => {
-  await mockBridge(page, migration);
-  page.once("dialog", (dialog) => dialog.dismiss());
-  await page.locator('[data-action="migrate-legacy"]').click();
-  expect(await page.evaluate(() => window.__kst.commands)).not.toContain("migrate-legacy");
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.locator('[data-action="migrate-legacy"]').click();
+test("a stopped service can require explicit enable while the manager is enabled", async ({ page }) => {
+  await mockBridge(page, {
+    ...stopped, enabled: true, lifecycle: "stopped",
+    diagnostics: [{ code: "awaiting-enable", severity: "info", message: "Explicit enable required" }],
+  });
   await expect(page.locator('[data-action="enable"]')).toBeEnabled();
-  expect(await page.evaluate(() => window.__kst.commands)).toEqual(["status-json", "migrate-legacy", "status-json"]);
+  await expect(page.locator('[data-action="restart"]')).toBeDisabled();
   await expect(page.locator('[data-action="open-panel"]')).toBeDisabled();
   await page.locator('[data-action="enable"]').click();
   await expect(page.locator('[data-lifecycle="running"]')).toBeVisible();
+  expect(await page.evaluate(() => window.__kst.commands)).toEqual(["status-json", "enable", "status-json"]);
 });
 
 test("official panel navigation uses the newly verified loopback address", async ({ page }) => {

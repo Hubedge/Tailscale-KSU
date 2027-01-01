@@ -1,9 +1,9 @@
-import { canRequestPanel, type ComponentState, type Lifecycle, type RuntimeStatus } from "./model";
+import { canRequestPanel, requiresEnable, type ComponentState, type Lifecycle, type RuntimeStatus } from "./model";
 import type { EngineStatus } from './engine';
 
 const lifecycleLabels: Record<Lifecycle, string> = {
   disabled: "已禁用", stopped: "已停止", starting: "启动中", running: "运行中",
-  degraded: "降级", failed: "失败", "migration-required": "待迁移",
+  degraded: "降级", failed: "失败",
 };
 
 function appendText(parent: HTMLElement, tagName: keyof HTMLElementTagNameMap, text: string, className?: string): HTMLElement {
@@ -51,7 +51,6 @@ function addButton(parent: HTMLElement, action: string, label: string, title: st
     "refresh-logs": "refresh-cw",
     back: "arrow-left",
     "open-panel": "external-link",
-    "migrate-legacy": "import",
     "engine-page": "refresh-cw",
   };
   const button = document.createElement("button");
@@ -83,20 +82,18 @@ export function renderDashboard(root: HTMLElement, status: RuntimeStatus): void 
   const actions = document.createElement("nav");
   actions.className = "primary-actions";
   actions.setAttribute("aria-label", "运行控制");
-  const migrationRequired = status.lifecycle === "migration-required" || status.diagnostics.some((item) => item.code === "migration-required");
-  const awaitingEnable = status.diagnostics.some((item) => item.code === "migration-awaiting-enable");
-  const enable = !status.enabled || awaitingEnable;
-  if (!migrationRequired) addButton(actions, enable ? "enable" : "disable", enable ? "启用" : "禁用", enable ? "启用 Tailscale" : "禁用 Tailscale");
+  const enable = requiresEnable(status);
+  addButton(actions, enable ? "enable" : "disable", enable ? "启用" : "禁用", enable ? "启用 Tailscale" : "禁用 Tailscale");
   addButton(actions, "refresh", "刷新", "刷新状态");
   addButton(actions, "copy-ip", "复制 IP", "复制 Tailscale IPv4 地址").disabled = status.ipv4 === null;
-  addButton(actions, "restart", "重启服务", "重启 Tailscale 模块服务").disabled = !status.enabled || migrationRequired || awaitingEnable;
+  addButton(actions, "restart", "重启服务", "重启 Tailscale 模块服务").disabled = enable;
   root.append(actions);
 
   if (status.runtime.stagedVersion) {
     appendText(root, "p", "更新已暂存，模块文件将在 Android 重启后完成切换。", "notice");
   }
 
-  if (migrationRequired || status.diagnostics.length > 0 || status.health.length > 0) {
+  if (status.diagnostics.length > 0 || status.health.length > 0) {
     const warnings = document.createElement("section");
     warnings.className = "diagnostics";
     appendText(warnings, "h2", "诊断");
@@ -112,7 +109,6 @@ export function renderDashboard(root: HTMLElement, status: RuntimeStatus): void 
       const item = appendText(warnings, "p", message, "upstream-health");
       item.dataset.severity = "warning";
     }
-    if (migrationRequired) addButton(warnings, "migrate-legacy", "迁移旧身份", "迁移旧模块身份");
     root.append(warnings);
   }
 

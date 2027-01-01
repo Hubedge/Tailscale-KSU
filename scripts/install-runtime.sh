@@ -18,11 +18,13 @@ kst_private_root || exit 1
 . "$BUNDLE_DIR/scripts/activate-runtime.sh"
 
 kst_install_complete() (
+  identity_ready || exit 1
   prepared=$(mktemp -d "$MODDIR/.install.XXXXXX") || exit 1
   saved="$prepared/saved"
   entries='control.sh tailscale.sh action.sh service.sh uninstall.sh module.prop'
   publishing=0
   committed=0
+  created_wait=0
   activated=
   was_wanted=0
 
@@ -58,6 +60,9 @@ kst_install_complete() (
   # shellcheck disable=SC2317,SC2329
   cleanup_install() {
     if [ "$committed" = 0 ]; then
+      if [ "$created_wait" = 1 ] && [ "$(kst_current)" = "$existing" ]; then
+        rm -f "$TS_DIR/awaiting-enable" || kst_error restore-enable-state-failed
+      fi
       # Never overwrite a new manager decision with a saved marker.
       for flag in disable remove; do
         if [ -f "$saved/$flag" ] && [ ! -e "$MODDIR/$flag" ] && [ ! -L "$MODDIR/$flag" ]; then
@@ -89,10 +94,9 @@ kst_install_complete() (
       [ -f "$MODDIR/$flag" ] && ln "$MODDIR/$flag" "$prepared/$flag" || exit 1
     fi
   done
-  # Use the verified rollback logic even when the installed controller
-  # predates migration protection. Its runtime still owns the processes.
+  # Recover with the verified rollback logic and the installed runtime
+  # that still owns the processes.
   existing=$(kst_current) || exit 1
-  [ ! -L "$STATE_FILE" ] || { kst_error symlink-destination-identity; exit 1; }
   if [ -d "$TS_DIR/engine-transaction" ] && [ -n "$existing" ]; then
     . "$BUNDLE_DIR/tailscale/scripts/engine-update.sh"
     engine_recover "$existing" || exit 1
@@ -126,11 +130,6 @@ kst_install_complete() (
   cp "$BUNDLE_DIR/scripts/service-entry.sh" "$prepared/service-entry.sh" || exit 1
   chmod 0755 "$prepared/service-entry.sh" || exit 1
 
-  wanted=1
-  identity_allows_start || wanted=0
-  if [ "$wanted" = 1 ] && ! module_disabled && [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" = 1 ]; then
-    was_wanted=1
-  fi
   selected=$(kst_checked_generation "$existing" "$BUNDLE_DIR") || exit 1
 
   # Publish under the controller lock while current still selects the old
@@ -146,6 +145,18 @@ kst_install_complete() (
   mv "$prepared/webroot" "$MODDIR/webroot" || exit 1
   mv -f "$prepared/service-entry.sh" "$hook" || exit 1
 
+  wanted=1
+  if awaiting_enable; then
+    wanted=0
+  elif [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" = 1 ]; then
+    if ! module_disabled; then was_wanted=1; fi
+  elif [ -n "$existing" ] && [ -f "$existing/scripts/migrate-legacy.sh" ] && [ ! -e "$STATE_FILE" ]; then
+    # Older builds could wait for a login choice without recording it.
+    # Ask before starting a new identity on such a stopped installation.
+    (set -C; : > "$TS_DIR/awaiting-enable") || exit 1
+    created_wait=1
+    wanted=0
+  fi
   kst_switch_generation "$existing" "$selected" "$wanted" "$was_wanted" "$prepared" || exit 1
   activated=$selected
   if [ "$wanted" = 1 ]; then
@@ -159,10 +170,8 @@ kst_install_complete() (
   committed=1
   if [ "$wanted" = 1 ]; then
     printf '%s\n' '- Runtime installed and started; existing identity and configuration preserved'
-  elif [ "$MIGRATION_STATE" = awaiting-enable ]; then
-    printf '%s\n' '- Migrated identity preserved. Choose Enable in the dashboard to start the service.'
   else
-    printf '%s\n' '- Runtime and manager installed; service stopped pending explicit identity migration'
+    printf '%s\n' '- Service stopped. Choose Enable in the dashboard, then sign in if needed.'
   fi
 )
 

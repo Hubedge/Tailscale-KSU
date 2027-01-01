@@ -13,7 +13,6 @@ describe("commandFor", () => {
     "restart",
     "logs",
     "web-restart",
-    "migrate-legacy",
     "engine-status",
     "engine-check",
     "engine-prepare",

@@ -80,8 +80,7 @@ the controller from a root shell.
 ```
 
 Supported actions include `start`, `stop`, `restart`, `enable`, `disable`,
-`toggle`, `status`, `status-json`, `logs`, `web-restart`, `web-stop`,
-`diagnostics`, `migration-status`, and `migrate-legacy`.
+`toggle`, `status`, `status-json`, `logs`, `web-restart`, `web-stop` and `diagnostics`.
 Diagnostics may contain device or network names.
 
 ## Tailscale commands
@@ -117,36 +116,29 @@ tailscale() {
 The module does not edit shell configuration, install a global command, or add
 a system mount. It retains `skip_mount` and does not configure SUSFS.
 
-## Legacy migration
+## Switching from another module
 
-Existing `tailscale-ksu` installations keep their login and configuration on
-upgrade. The importer is only for `magisk-tailscaled` data under
-`/data/adb/tailscale`. It checks `tailscaled.state` there first, then
-`tmp/tailscaled.state`. It does not import `kernelsu-tailscaled`.
+Stop and disable `magisk-tailscaled` or `kernelsu-tailscaled`, install
+Tailscale for KSU and sign in again through the official panel. The module
+uses its own data directory and leaves the other module's files untouched.
+Keep the old module disabled while testing. Some versions
+[delete their data on uninstall](https://github.com/ryukora/Magisk-Tailscaled/blob/v1.106.6.0/uninstall.sh#L1).
 
-1. Stop and disable the old module. **Keep the old files.** Some versions
-   [delete the entire data directory on uninstall](https://github.com/ryukora/Magisk-Tailscaled/blob/v1.106.6.0/uninstall.sh#L1).
-   If migration reports `migration-requires-stopped-runtimes`, check that the
-   old switch listener has also exited. Disabling the module can leave it
-   running. Keep both daemons stopped throughout the copy.
-2. Install Tailscale for KSU. When it finds an old login and has no identity
-   of its own, it waits for your choice. Select **Migrate legacy identity**
-   in the dashboard or run `control.sh migrate-legacy` as root. This copies the
-   login and any validated `config/module.conf` without replacing existing
-   files. Keep the old module disabled to avoid running the same identity twice.
-3. Once `control.sh migration-status` shows `awaiting-enable`, choose **Enable**
-   in the dashboard or run `control.sh enable`. Rebooting, reinstalling,
-   toggling the manager switch, `start` and `restart` all leave this step pending.
+Upgrading an existing `tailscale-ksu` installation preserves its login and
+configuration, including a login already copied by an earlier build.
 
-For `migration-incomplete`, repeat the migration action. It verifies the saved
-copy before resuming, even if the original files have since disappeared. A
-changed copy or conflicting destination stops the import. Preserve both copies
-for inspection.
-
-If you see `engine-recovery-required`, run `control.sh stop` and then
-`control.sh engine-recover` before retrying. If recovery reports
-`engine-migration-identity-conflict`, the saved login and the migration
-destination disagree. Recovery keeps both in place and blocks startup.
+- If the dashboard asks for **Enable**, choose it or run `control.sh enable`.
+  This applies to completed imports awaiting activation and older stopped
+  installations that had no login. Sign in if the panel asks.
+- If installation reports **Unfinished identity import**, it leaves the
+  previous controller and saved data in place. Finish the interrupted copy
+  with the [previous version](https://github.com/Hubedge/Tailscale-KSU/blob/b8be7a5ffc6209549a7600a2044bba4383829ca7/docs/usage.md#legacy-migration)
+  before retrying the upgrade. Do not delete `migration.pending` to bypass
+  the check. It can contain the only complete copy of the login.
+- To abandon an unfinished import and sign in afresh, stop and uninstall
+  Tailscale for KSU. After confirming shutdown and removal, archive its entire
+  `/data/adb/tailscale-ksu` directory under a different private name. Keep it
+  accessible only to root. Then install the new ZIP and sign in.
 
 ## Data and uninstall
 
@@ -182,7 +174,8 @@ the previous engine and saved identity. Re-enabling after an interrupted
 update finishes recovery before starting the service. A stopped or disabled
 service can update its engine without starting it.
 
-A successful module reinstall enables the service when no migration is pending.
+A successful reinstall enables the service unless it is
+[waiting for explicit Enable](#switching-from-another-module).
 The installer replaces the manager files, dashboard, and boot hook before
 switching runtimes. If this step fails, it restores the previous files and
 leaves the running service in place. If a process record is ambiguous, the

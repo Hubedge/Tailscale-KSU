@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import running from "./fixtures/running.json";
 import degraded from "./fixtures/degraded.json";
-import migration from "./fixtures/migration-required.json";
 import { parseRuntimeStatus } from "./model";
 import { renderDashboard } from "./render";
 
@@ -55,30 +54,6 @@ describe("schema 2 dashboard", () => {
       expect(values.filter((value) => value === version)).toHaveLength(1);
     }
     expect(root.textContent).toContain("Android 重启");
-  });
-
-  it("offers migration before enable when the manager has disabled the module", () => {
-    const root = document.createElement("div");
-    const disabled = { ...migration, enabled: false, lifecycle: "disabled" };
-    renderDashboard(root, parseRuntimeStatus(JSON.stringify(disabled)));
-    expect(root.querySelector("[data-action=migrate-legacy]")).not.toBeNull();
-    expect(root.querySelector("[data-action=enable]")).toBeNull();
-    expect(root.querySelector<HTMLButtonElement>("[data-action=restart]")?.disabled).toBe(true);
-  });
-
-  it("keeps migration available when lifecycle is the only migration signal", () => {
-    const root = document.createElement("div");
-    renderDashboard(root, parseRuntimeStatus(JSON.stringify({ ...migration, diagnostics: [] })));
-    expect(root.querySelector("[data-action=migrate-legacy]")).not.toBeNull();
-  });
-
-  it("offers enable after migration even when the manager intent is enabled", () => {
-    const root = document.createElement("div");
-    const data = { ...migration, lifecycle: "stopped", diagnostics: [{ code: "migration-awaiting-enable", severity: "info", message: "Explicit enable required" }] };
-    renderDashboard(root, parseRuntimeStatus(JSON.stringify(data)));
-    expect(root.querySelector("[data-action=enable]")).not.toBeNull();
-    expect(root.querySelector("[data-action=disable]")).toBeNull();
-    expect(root.querySelector("[data-action=migrate-legacy]")).toBeNull();
   });
 
   it("renders diagnostic and upstream warning markup as text", () => {

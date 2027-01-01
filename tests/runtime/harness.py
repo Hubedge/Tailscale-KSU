@@ -77,8 +77,7 @@ class RuntimeHarness:
         self.bin = selected / 'bin'
         self.scripts = selected / 'tailscale/scripts'
         self.service = self.mod / 'control.sh'
-        self.env.update(BUNDLE_DIR=str(selected), PATH=str(self.bin) + ':' + os.environ['PATH'],
-                        KST_LEGACY_DIR=str(self.root / 'absent-legacy'))
+        self.env.update(BUNDLE_DIR=str(selected), PATH=str(self.bin) + ':' + os.environ['PATH'])
         (self.state / 'current').symlink_to(selected)
 
     def close(self):
