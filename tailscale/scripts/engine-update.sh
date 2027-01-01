@@ -119,9 +119,17 @@ engine_apply() (
   engine_select || exit 1
   version=$(cat "$target/engine-version")
   engine_at_least "$version" "$(cat "$ENGINE_DIR/engine-version")" || { echo 'Engine downgrade rejected' >&2; exit 1; }
-  backend=$(cli_json backend status --json 2>/dev/null) || backend=
   [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" != 1 ] || wanted=1
   module_disabled && wanted=0
+  if [ "$wanted" = 1 ]; then
+    # Recovery may have changed the selected engine since controller startup.
+    # Establish the login baseline before stopping it or opening a journal.
+    backend=$(backend_status "$ENGINE_DIR/bin/tailscale") || backend=
+    case "$backend" in
+      Running|NeedsLogin|NeedsMachineAuth|Stopped) ;;
+      *) echo 'Cannot confirm current Tailscale state. Retry when the service is ready.' >&2; exit 1 ;;
+    esac
+  fi
   before=$(mktemp -d "$TS_DIR/.engine-transaction.XXXXXX") || exit 1
   trap 'rm -rf "$before"' EXIT
   old=$(readlink -f "$TS_DIR/engine-current" 2>/dev/null)
@@ -143,8 +151,7 @@ engine_apply() (
       local deadline state
       deadline=$(($(date +%s) + 20))
       while :; do
-        state=$(bounded 3 "$target/bin/tailscale" --socket="$SOCKET_FILE" status --json 2>/dev/null | json_read backend)
-        [ "$state" != Running ] || break
+        if state=$(backend_status "$target/bin/tailscale") && [ "$state" = Running ]; then break; fi
         [ "$(date +%s)" -lt "$deadline" ] || { echo 'New engine did not regain the logged-in state; rolling back' >&2; exit 1; }
         sleep 1
       done

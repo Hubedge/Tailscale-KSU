@@ -18,8 +18,9 @@ DEVICE_HOSTNAME=
 RESTART_BACKOFF_MAX=60
 ```
 
-- `MODE` selects `native` or explicitly configured `userspace`; interface
-  failure does not silently change modes.
+- `MODE` selects `native` or explicitly configured `userspace`. Interface
+  failure does not silently change modes. If the module cannot determine
+  whether Android network preparation is required, native startup fails.
 - `NETFILTER_MODE=off` is the Android native default. It avoids upstream
   firewall management; advertised subnet and exit routes then require separately
   configured forwarding/NAT. Set it to `on` to opt into upstream netfilter
@@ -45,12 +46,23 @@ checks.
 ## Lifecycle
 
 An enabled module starts at boot. The KernelSU switch and Action button control
-the module and runtime together. Stop revokes automatic recovery permission;
-explicit Restart resumes the service. Unexpected owned-process exits trigger
-bounded recovery, stopping after five attempts until an explicit Restart.
+the module and runtime together. If an update holds the controller lock, switch
+events wait and then follow the current manager flags. Stop revokes automatic
+recovery permission. Explicit Restart resumes the service. If an owned process
+exits unexpectedly, recovery makes up to five attempts before requiring an
+explicit Restart.
 
 The dashboard reports lifecycle, owned processes, interface and applicable
 routes, upstream health warnings, preferences, and runtime versions separately.
+Disabled reflects the manager setting. If a recorded process may still be alive
+but its ownership cannot be confirmed, its component shows unknown. Check the
+diagnostic before assuming shutdown completed.
+
+Large tailnets can exceed the 512 KiB status reply limit. Startup checks only
+the local backend. The dashboard retries an oversized reply without peers and
+shows native data-plane health as unknown when it cannot check peer routes.
+Userspace health requires a running backend, the owned tunnel helper, its
+interface and SOCKS listener, and the recorded route to `100.64.0.0/10`.
 Local health checks cannot establish end-to-end peer connectivity.
 
 The manager description refreshes on lifecycle actions and Tailscale backend or
@@ -152,12 +164,25 @@ The first upgrade from a runtime without version leases defers pruning until
 the next boot. This protects commands still running the older runtime; cleanup
 resumes after reboot without changing service enablement or login state.
 
-Uninstall stops owned processes but preserves this module's data. To discard a login,
-uninstall or stop the module first, then manually remove
+Uninstall stops owned processes but preserves this module's data. If shutdown
+fails, the uninstall script reports failure and retains its boot hook. Resolve
+the reported problem and retry uninstall. To discard a login, first confirm
+that the runtime has stopped, then manually remove
 `/data/adb/tailscale-ksu`. Previous modules' data belongs to those modules and
 is never purged by Tailscale for KSU.
 
 ## Module updates
+
+When the service is set to run, the updater checks the backend before stopping
+it. If the backend is starting or unavailable, retry once it settles. If the
+backend was `Running` and fails to regain that state, the controller restores
+the previous engine and saved identity. Re-enabling after an interrupted
+update finishes recovery before starting the service. A stopped or disabled
+service can update its engine without starting it.
+
+A successful module reinstall enables the service when no migration is pending.
+If the candidate fails to start, rollback respects a previous Stop or Disable
+and any newer disable flag.
 
 KernelSU Manager uses the catalog-hosted update feed for `tailscale-ksu`. It
 becomes available after the module is listed with a valid stable release.

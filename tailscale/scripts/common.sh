@@ -112,7 +112,8 @@ awk_command() {
 with_control_lock() (
   exec 8>&-
   ensure_dirs || exit 1
-  local expected actual deadline
+  local expected actual deadline wait_for_lock=false
+  if [ "$1" = --wait ]; then wait_for_lock=true; shift; fi
   expected=$(stat -Lc '%d:%i' "$RUN_DIR/control.lock" 2>/dev/null)
   actual=$(stat -Lc '%d:%i' /proc/self/fd/9 2>/dev/null 9>&9)
   if [ "${KST_LOCK_HELD:-}" = 1 ] && [ -n "$expected" ] && [ "$actual" = "$expected" ]; then
@@ -121,14 +122,18 @@ with_control_lock() (
   fi
   unset KST_LOCK_HELD
   exec 9>"$RUN_DIR/control.lock" || exit 1
-  deadline=$(($(date +%s) + KST_LOCK_TIMEOUT))
-  until flock_command -n 9; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-      echo 'Runtime control lock timed out' >&2
-      exit 75
-    fi
-    sleep 0.1
-  done
+  if [ "$wait_for_lock" = true ]; then
+    flock_command -x 9 || exit 1
+  else
+    deadline=$(($(date +%s) + KST_LOCK_TIMEOUT))
+    until flock_command -n 9; do
+      if [ "$(date +%s)" -ge "$deadline" ]; then
+        echo 'Runtime control lock timed out' >&2
+        exit 75
+      fi
+      sleep 0.1
+    done
+  fi
   KST_LOCK_HELD=1
   export KST_LOCK_HELD
   "$@" 9>&9
@@ -202,7 +207,7 @@ $NETFILTER_MODE"
 }
 
 load_config() {
-  local config="$CONFIG_DIR/module.conf" line content=
+  local config="$CONFIG_DIR/module.conf" line content='' android_native=false
   CONFIG_ERROR=
   [ -f "$config" ] || config="$BUNDLE_DIR/tailscale/config/module.conf"
   [ -f "$config" ] || { CONFIG_ERROR='Configuration file is missing'; return 1; }
@@ -216,6 +221,18 @@ load_config() {
   LOADED_CONFIG=
   LOADED_CONFIG_TEXT=
   parse_config "$content" || return 1
+  # Classify native mode before committing this configuration snapshot. A
+  # failed probe must not silently skip netfilter preparation during recovery.
+  case "$CONFIG_VALUES" in
+    native*)
+      if is_android_runtime; then
+        android_native=true
+      elif [ "$?" != 1 ]; then
+        unset CONFIG_VALUES
+        CONFIG_ERROR='Cannot determine Android runtime for native networking'
+        return 1
+      fi ;;
+  esac
   {
     IFS= read -r MODE; IFS= read -r TUN_NAME; IFS= read -r TAILSCALE_PORT
     IFS= read -r WEB_LISTEN; IFS= read -r SOCKS_LISTEN; IFS= read -r CONTROL_PROXY
@@ -225,12 +242,11 @@ load_config() {
 $CONFIG_VALUES
 EOF
   unset CONFIG_VALUES
-  ANDROID_NATIVE=false
+  ANDROID_NATIVE=$android_native
   # Official Linux binaries otherwise mark sockets into main, which Android
   # commonly leaves without a default route. Let upstream discover and bind
   # the actual outbound interface rather than copying Android routes.
-  if [ "$MODE" = native ] && is_android_runtime; then
-    ANDROID_NATIVE=true
+  if [ "$ANDROID_NATIVE" = true ]; then
     export TS_FORCE_LINUX_BIND_TO_DEVICE=true
   else
     unset TS_FORCE_LINUX_BIND_TO_DEVICE
@@ -547,7 +563,13 @@ inotify_start() {
 }
 
 remember_module_state() {
-  if module_disabled; then printf 'disabled\n'; else printf 'enabled\n'; fi > "$RUN_DIR/module-state"
+  # While applying a switch, remember the transition being handled. Sampling
+  # the flags again could consume the next queued event before acting on it.
+  local state="${1:-}"
+  if [ -z "$state" ]; then
+    if module_disabled; then state=disabled; else state=enabled; fi
+  fi
+  printf '%s\n' "$state" > "$RUN_DIR/module-state"
 }
 
 stop_logger() {
@@ -565,18 +587,24 @@ json_escape() {
 }
 
 cli_json() (
-  local action="$1" file
+  local action="$1" file size result=0
   shift
   ensure_dirs || exit 1
   file=$(mktemp "$RUN_DIR/query.XXXXXX") || exit 1
   trap 'rm -f "$file"' EXIT HUP INT TERM
   # Raw replies have a disk cap and timeout. Raw prefs never leave this scope.
-  (ulimit -f 1024; bounded "$KST_CLI_TIMEOUT" "$TAILSCALE_BIN" --socket="$SOCKET_FILE" "$@" > "$file" 2>/dev/null) || exit 1
-  [ "$(wc -c < "$file")" -le 524288 ] || exit 1
-  json_read "$action" < "$file"
+  (ulimit -f 1024; bounded "$KST_CLI_TIMEOUT" "$TAILSCALE_BIN" --socket="$SOCKET_FILE" "$@" > "$file" 2>/dev/null) || result=$?
+  # Reserve exit 2 for oversized replies, including a writer cut off at the
+  # file limit. Callers can retry a smaller query without retrying timeouts.
+  size=$(wc -c < "$file") || exit 1
+  if [ "$size" -gt 524288 ] || { [ "$size" -eq 524288 ] && [ "$result" != 0 ]; }; then exit 2; fi
+  [ "$result" = 0 ] && json_read "$action" < "$file" || exit 1
 )
 
-socket_ready() { [ -S "$SOCKET_FILE" ] && cli_json backend status --json >/dev/null 2>&1; }
+# Readiness and engine transitions only need the local backend. A peer list can
+# exceed the bounded JSON reader even when the daemon is fully operational.
+backend_status() { TAILSCALE_BIN="$1" cli_json backend status --json --peers=false; }
+socket_ready() { [ -S "$SOCKET_FILE" ] && backend_status "$TAILSCALE_BIN" >/dev/null 2>&1; }
 
 verify_android_netfilter() {
   local expected=0 prefs current
@@ -643,14 +671,21 @@ diagnostic() {
 
 is_android_runtime() {
   local sdk
-  sdk=$(bounded 1 getprop ro.build.version.sdk 2>/dev/null) || return 1
-  case "$sdk" in '' | *[!0-9]*) return 1 ;; esac
+  # Android's system files remain identifiable even if getprop is unavailable
+  # or the property service is slow. Other hosts can expose getprop via PATH.
+  if [ -x /system/bin/getprop ] || [ -x /system/bin/sh ]; then return 0; fi
+  command -v getprop >/dev/null 2>&1 || return 1
+  sdk=$(bounded 1 getprop ro.build.version.sdk absent 2>/dev/null) || return 2
+  case "$sdk" in
+    absent) return 1 ;;
+    '' | 0* | *[!0-9]*) return 2 ;;
+    *) return 0 ;;
+  esac
 }
 
 android_login_diagnostics() {
   local status="$1" backend
-  [ "$MODE" = native ] || return 0
-  is_android_runtime || return 0
+  [ "$ANDROID_NATIVE" = true ] || return 0
   backend=$(printf '%s' "$status" | json_read backend) || return 0
   case "$backend" in NeedsLogin | NeedsMachineAuth) ;; *) return 0 ;; esac
 
@@ -662,16 +697,23 @@ android_login_diagnostics() {
   # the unused marked path here would diagnose a route the daemon never uses.
 }
 
-native_health() {
-  local status="$1" backend addresses own_ips address peers peer route deadline
+backend_running() {
+  local backend
   DATA_PLANE=unknown
-  backend=$(printf '%s' "$status" | json_read backend) || return 1
+  backend=$(printf '%s' "$1" | json_read backend) || return 1
   case "$backend" in
-    NeedsLogin | NeedsMachineAuth | NoState | Starting | Stopped)
-      diagnostic login-required info "Backend state: $backend"; return 1 ;;
+    NeedsLogin) diagnostic login-required info 'Tailscale login is required'; return 1 ;;
+    NeedsMachineAuth) diagnostic approval-required info 'Device approval is required'; return 1 ;;
+    NoState | Starting) diagnostic backend-starting info 'Tailscale is starting'; return 1 ;;
+    Stopped) diagnostic backend-stopped info 'Tailscale is stopped'; return 1 ;;
     Running) ;;
     *) diagnostic backend-unknown warning 'Backend state is not recognized'; return 1 ;;
   esac
+}
+
+native_health() {
+  local status="$1" addresses own_ips address peers peer route deadline
+  backend_running "$status" || return 1
   DATA_PLANE=stopped
   if ! bounded 1 ip link show dev "$TUN_NAME" >/dev/null 2>&1; then
     diagnostic native-interface-missing error 'Native Tailscale interface is missing'; return 1
@@ -695,7 +737,9 @@ native_health() {
     if [ "$(date +%s)" -ge "$deadline" ]; then
       DATA_PLANE=unknown; diagnostic native-route-timeout warning 'Peer route inspection exceeded its time budget'; return 1
     fi
-    route=$(bounded 1 ip route get "$peer" 2>/dev/null) || route=
+    route=$(bounded 1 ip route get "$peer" 2>/dev/null) || {
+      DATA_PLANE=unknown; diagnostic native-route-query warning 'Peer route query failed'; return 1
+    }
     # shellcheck disable=SC2016
     printf '%s\n' "$route" | awk_command -v dev="$TUN_NAME" '{for(i=1;i<NF;i++) if($i=="dev" && $(i+1)==dev) found=1} END {exit !found}' || {
       diagnostic native-route-missing error 'A peer route does not resolve to the native Tailscale interface'; return 1;
@@ -704,12 +748,49 @@ native_health() {
   DATA_PLANE=running
 }
 
+# Startup and recovery need this check before installing the route. The
+# backend can still be waiting for login when the helper becomes ready.
+userspace_helper_ready() {
+  owned_alive "$TUNNEL_PID" "$TUNNEL_BIN" &&
+    bounded 1 ip link show dev "$TUN_NAME" >/dev/null 2>&1 &&
+    tcp_ready "$SOCKS_LISTEN"
+}
+
+userspace_route_ready() {
+  local routes
+  if [ "$(cat "$RUN_DIR/userspace-route" 2>/dev/null)" != "$TUN_NAME" ]; then
+    DATA_PLANE=unknown
+    diagnostic userspace-route-unowned warning 'No userspace route ownership record matches the configured interface'
+    return 1
+  fi
+  routes=$(bounded 1 ip route show 100.64.0.0/10 2>/dev/null) || {
+    DATA_PLANE=unknown; diagnostic userspace-route-query warning 'Userspace route query failed'; return 1
+  }
+  # shellcheck disable=SC2016
+  printf '%s\n' "$routes" | awk_command -v dev="$TUN_NAME" '
+    $1=="100.64.0.0/10" {
+      iface=metric=0
+      for(i=2;i<NF;i++) {
+        if($i=="dev" && $(i+1)==dev) iface=1
+        if($i=="metric" && $(i+1)=="5") metric=1
+      }
+      if(iface && metric) found=1
+    }
+    END {exit !found}' || {
+    DATA_PLANE=stopped
+    diagnostic userspace-route-missing error 'The recorded userspace route is missing from the configured interface'
+    return 1
+  }
+}
+
 data_plane_health() {
   if [ "$MODE" = native ]; then native_health "$1"; return $?; fi
-  DATA_PLANE=stopped
-  if owned_alive "$TUNNEL_PID" "$TUNNEL_BIN" && bounded 1 ip link show dev "$TUN_NAME" >/dev/null 2>&1 && tcp_ready "$SOCKS_LISTEN"; then
-    DATA_PLANE=running; return 0
+  backend_running "$1" || return 1
+  if ! userspace_helper_ready; then
+    if record_process_gone "$TUNNEL_PID"; then DATA_PLANE=stopped; fi
+    diagnostic userspace-not-ready warning 'Cannot confirm userspace helper, interface, or SOCKS listener readiness'
+    return 1
   fi
-  diagnostic userspace-not-ready warning 'Explicit userspace helper is not ready'
-  return 1
+  userspace_route_ready || return 1
+  DATA_PLANE=running
 }

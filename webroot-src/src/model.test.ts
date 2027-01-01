@@ -63,6 +63,11 @@ describe("parseRuntimeStatus", () => {
     expect(model.acceptDNS).toBeNull();
   });
 
+  it.each(["running", "unknown"])("keeps the backend unknown when disabled with daemon %s and no reply", (daemon) => {
+    const data = { ...stopped, components: { ...stopped.components, daemon, dataPlane: "unknown" } };
+    expect(parseRuntimeStatus(JSON.stringify(data)).backendState).toBe("Unknown");
+  });
+
   it("rejects trailing output after the JSON document", () => {
     expect(() => parseRuntimeStatus(`${JSON.stringify(running)}\nnoise`)).toThrow(
       "Invalid runtime status",

@@ -99,7 +99,7 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
       web: requireComponent(raw.components.web),
     };
 
-    let backendState = raw.enabled ? "Unknown" : "Stopped";
+    let backendState = !raw.enabled && components.daemon === "stopped" ? "Stopped" : "Unknown";
     let hostname: string | null = null;
     let ipv4: string | null = null;
     let health: string[] = [];

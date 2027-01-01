@@ -1,3 +1,17 @@
+v2.1.1 (unreleased)
+
+- Keep KernelSU switch events pending during long operations. Re-enabling after
+  an interrupted engine update restores the saved identity before startup.
+- Preserve stopped and disabled states on failed installation. Report shutdown
+  failures during uninstall and retain the boot hook for a retry.
+- Check the active backend before replacing a running engine. Roll back if the
+  replacement cannot confirm that it regained the running state.
+- Start the daemon and web panel without loading the peer list. Keep local
+  status visible when a large tailnet exceeds the dashboard's reply limit.
+- Preserve Android netfilter preparation when SDK detection fails. Check the
+  userspace backend and installed route before reporting a healthy data plane.
+- Report unknown process ownership and inconclusive route checks in the dashboard.
+
 v2.1.0 (unreleased)
 
 - Introduce Tailscale for KSU, maintained at Hubedge/Tailscale-KSU, with module ID

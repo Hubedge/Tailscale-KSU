@@ -82,7 +82,12 @@ elif name == 'tailscale':
                 stream.write(' '.join(args) + '\n')
         if (root / 'cli-hang').exists():
             time.sleep(20)
-        print((root / 'status.json').read_text())
+        status = (root / 'status.json').read_text()
+        if '--peers=false' in args:
+            data = json.loads(status)
+            data.pop('Peer', None)
+            status = json.dumps(data)
+        print(status)
     elif 'prefs' in args:
         print((root / 'prefs.json').read_text())
     elif 'set' in args:
@@ -107,7 +112,15 @@ elif name == 'ip':
     if 'address' in args or 'addr' in args:
         print((root / 'addresses').read_text())
     elif 'route' in args:
-        print((root / 'routes').read_text())
+        routes = root / 'routes'
+        if args[1] == 'add':
+            routes.write_text(' '.join(args[2:]) + '\n')
+        elif args[1] == 'del':
+            routes.write_text('')
+        elif (root / 'route-query-failed').exists():
+            sys.exit(137)
+        else:
+            print(routes.read_text())
 elif name == 'nc':
     try:
         with socket.create_connection((args[-2], int(args[-1])), timeout=0.2):
@@ -117,7 +130,13 @@ elif name == 'nc':
 elif name == 'settings':
     print((root / 'device-name').read_text() if (root / 'device-name').exists() else 'Fixture Phone')
 elif name == 'getprop':
-    if args == ['ro.build.version.sdk']:
-        print('36' if (root / 'android-runtime').exists() else '')
+    if args[0] == 'ro.build.version.sdk':
+        if (root / 'sdk-query-failed').exists():
+            sys.exit(137)
+        if (root / 'sdk-reply').exists():
+            print((root / 'sdk-reply').read_text())
+        else:
+            default = args[1] if len(args) > 1 else ''
+            print('36' if (root / 'android-runtime').exists() else default)
     else:
         print('fixture-product')

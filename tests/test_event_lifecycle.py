@@ -70,12 +70,7 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         assert self.status()["components"]["daemon"] == "stopped"
         assert self.status()["components"]["inotifyd"] == "running"
 
-    @pytest.mark.parametrize("shell", ["sh", "mksh"])
-    def test_background_users_hold_bundle_and_engine_leases(self, shell):
-        executable = shutil.which(shell)
-        if not executable:
-            pytest.skip("Requested shell unavailable")
-        self.runtime.env["KST_SHELL"] = executable
+    def select_external_engine(self):
         (self.runtime.bundle / "engine-version").write_text("1.104.2\n")
         engine = self.state / "engines" / ("1.106.0-arm64-" + "c" * 64)
         (engine / "bin").mkdir(parents=True)
@@ -87,6 +82,15 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
             for name in ("bin/tailscale", "bin/tailscaled", "engine-version")
         ))
         (self.state / "engine-current").symlink_to(engine)
+        return engine
+
+    @pytest.mark.parametrize("shell", ["sh", "mksh"])
+    def test_background_users_hold_bundle_and_engine_leases(self, shell):
+        executable = shutil.which(shell)
+        if not executable:
+            pytest.skip("Requested shell unavailable")
+        self.runtime.env["KST_SHELL"] = executable
+        engine = self.select_external_engine()
         self.runtime.start()
         for directory in (self.runtime.bundle, engine):
             result = subprocess.run(["flock", "-xn", str(directory), "true"], timeout=5)
@@ -112,6 +116,65 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         (self.mod / "remove").touch()
         self.eventually(lambda: self.status()["components"]["daemon"] == "stopped")
         assert self.status()["components"]["inotifyd"] == "running"
+
+    def test_disable_event_outlasts_interactive_lock_timeout(self):
+        import fcntl
+
+        self.runtime.install_controller()
+        self.runtime.env["KST_LOCK_TIMEOUT"] = "1"
+        self.runtime.start()
+        with (self.state / "run/control.lock").open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            (self.mod / "disable").touch()
+            assert self.run("stop").returncode == 75
+            time.sleep(1.2)
+            assert (self.state / "run/wanted").read_text() == "1\n"
+        self.eventually(lambda: (self.state / "run/lifecycle").read_text() == "disabled\n")
+        assert (self.state / "run/wanted").read_text() == "0\n"
+        assert self.status()["components"]["daemon"] == "stopped"
+
+    def test_manager_enable_restores_interrupted_engine_before_start(self):
+        self.runtime.install_controller()
+        self.select_external_engine()
+        journal = self.state / "engine-transaction"
+        journal.mkdir()
+        (journal / "previous").write_text("bundled\n")
+        (journal / "wanted").write_text("1\n")
+        (journal / "state-existed").touch()
+        (journal / "snapshot-ready").touch()
+        (journal / "tailscaled.state").write_text("saved identity")
+        identity = self.state / "tailscaled.state"
+        identity.write_text("interrupted identity")
+        assert self.run("inotify-start").returncode == 0
+        (self.mod / "disable").touch()
+        self.eventually(lambda: (self.state / "run/lifecycle").read_text() == "disabled\n")
+        assert (journal / "no-restart").exists()
+        (self.mod / "disable").unlink()
+        self.eventually(lambda: (self.state / "run/lifecycle").read_text() == "running\n")
+        assert not journal.exists()
+        assert not (self.state / "engine-current").is_symlink()
+        assert identity.read_text() == "saved identity"
+        assert (self.state / "run/tailscaled.pid").read_text().splitlines()[3] == str(
+            self.runtime.bin / "tailscaled")
+        identity.write_text("new login")
+        assert self.run("engine-recover").returncode == 0
+        assert identity.read_text() == "new login"
+
+    def test_reenable_during_disable_is_not_recorded_as_already_applied(self):
+        self.runtime.start()
+        # Deliver the two callbacks ourselves so the second switch lands
+        # after the first callback reads its flags and before it stops.
+        assert self.run("inotify-stop").returncode == 0
+        (self.mod / "disable").touch()
+        cat = self.runtime.bin / "cat"
+        cat.write_text('#!/bin/sh\n'
+                       'if [ "$1" = "$TS_DIR/run/module-state" ]; then rm -f "$MODDIR/disable"; fi\n'
+                       f'exec "{shutil.which("cat")}" "$@"\n')
+        cat.chmod(0o755)
+        assert self.run("module-event").returncode == 0
+        assert not (self.mod / "disable").exists()
+        assert self.run("module-event").returncode == 0
+        assert self.status()["components"]["daemon"] == "running"
 
     def test_directory_replacement_reattaches_inotifyd(self):
         self.runtime.start()
@@ -226,11 +289,17 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         assert self.status()["components"]["daemon"] == "stopped"
 
     def test_delayed_flag_callback_cannot_undo_explicit_stop(self):
+        self.runtime.install_controller()
         self.runtime.start()
         assert self.run("disable").returncode == 0
         assert self.run("enable").returncode == 0
+        journal = self.state / "engine-transaction"
+        journal.mkdir()
+        (journal / "previous").write_text("bundled\n")
+        (journal / "wanted").write_text("1\n")
         assert self.run("stop").returncode == 0
         assert self.run("module-event").returncode == 0
+        assert (journal / "no-restart").exists()
         assert self.status()["components"]["daemon"] == "stopped"
 
     def test_android_crash_recovery_prepares_netfilter_before_native_tun(self):

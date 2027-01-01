@@ -93,7 +93,7 @@ ready() {
       web) tcp_ready "$WEB_LISTEN" && return 0 ;;
       notify) daemon_running && return 0 ;;
       tunnel)
-        if "$KST_SHELL" "$TUNNEL_SCRIPT" health; then
+        if userspace_helper_ready && socket_ready; then
           add_userspace_route || return 1
           return 0
         fi ;;

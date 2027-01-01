@@ -69,8 +69,9 @@ class TestEngineUpdate:
         (self.bundle / 'engine-version').write_text('v1.104.2\n')
         (self.bundle / 'bin').mkdir()
         (self.bundle / 'tailscale/scripts').mkdir(parents=True)
-        shutil.copyfile(ROOT / 'tailscale/scripts/engine-lib.sh',
-                        self.bundle / 'tailscale/scripts/engine-lib.sh')
+        for name in ('engine-lib.sh', 'json.awk'):
+            shutil.copyfile(ROOT / 'tailscale/scripts' / name,
+                            self.bundle / 'tailscale/scripts' / name)
         self.env = dict(os.environ, BUNDLE_DIR=str(self.bundle), TS_DIR=str(self.state))
 
     def run_shell(self, code):
@@ -123,11 +124,18 @@ class TestEngineUpdate:
         (self.bundle / 'bin/tailscaled').write_bytes(b'tampered')
         assert self.run_shell('engine_verify "$BUNDLE_DIR"').returncode != 0
 
-    def prepare_transaction(self):
+    def prepare_transaction(self, current='NeedsLogin', candidate='Running', old_exit=0, new_exit=0):
         engine = self.state / 'engines' / '1.106.0-arm64'
         (engine / 'bin').mkdir(parents=True)
-        for name in ('tailscale', 'tailscaled'):
-            (engine / 'bin' / name).write_bytes(b'candidate')
+        (engine / 'bin/tailscaled').write_bytes(b'candidate')
+        for root, backend, code in [(self.bundle, current, old_exit), (engine, candidate, new_exit)]:
+            cli = root / 'bin/tailscale'
+            cli.write_text(f'''#!/bin/sh
+echo "$0 $*" >> "$TS_DIR/probes"
+echo '{{"BackendState":"{backend}"}}'
+exit {code}
+''')
+            cli.chmod(0o755)
         (engine / 'engine-version').write_text('1.106.0\n')
         names = ('bin/tailscale', 'bin/tailscaled', 'engine-version')
         (engine / 'engine.sha256').write_text(''.join(
@@ -145,7 +153,6 @@ class TestEngineUpdate:
           . "{update}"
           RUN_DIR="$TS_DIR/run"; STATE_FILE="$TS_DIR/tailscaled.state"
           SOCKET_FILE="$RUN_DIR/socket"
-          cli_json() {{ printf 'NeedsLogin'; }}
           module_disabled() {{ return {0 if disabled else 1}; }}
           json_escape() {{ printf '%s' "$1"; }}
           kst_pointer() {{ ln -s "$2" "$TS_DIR/.$1.new" && mv -Tf "$TS_DIR/.$1.new" "$TS_DIR/$1"; }}
@@ -170,14 +177,64 @@ class TestEngineUpdate:
         assert not (self.state / 'engine-transaction').exists()
         assert (self.state / 'calls').read_text().splitlines() == ['stop', 'start', 'stop', 'start']
 
-    def test_stopped_service_stays_stopped_after_engine_selection(self):
+    @pytest.mark.parametrize('disabled', [False, True], ids=['stopped', 'disabled'])
+    def test_stopped_service_stays_stopped_after_engine_selection(self, disabled):
         engine = self.prepare_transaction()
-        (self.state / 'run/wanted').write_text('0\n')
-        result = self.transaction()
+        if not disabled:
+            (self.state / 'run/wanted').write_text('0\n')
+        result = self.transaction(disabled=disabled)
         assert result.returncode == 0, result.stderr
         assert (self.state / 'engine-current').resolve() == engine
         assert (self.state / 'calls').read_text().splitlines() == ['stop']
         assert (self.state / 'tailscaled.state').read_text() == 'original identity'
+        assert not (self.state / 'probes').exists()
+
+    @pytest.mark.parametrize(('current', 'old_exit'), [
+        ('Running', 1), ('Starting', 0), ('NoState', 0), ('Unrecognized', 0),
+    ])
+    def test_inconclusive_baseline_blocks_apply_before_stop(self, current, old_exit):
+        engine = self.prepare_transaction(current=current, old_exit=old_exit, candidate='NeedsLogin')
+        result = self.transaction()
+        assert result.returncode != 0
+        assert 'Cannot confirm current Tailscale state' in result.stderr
+        assert not (self.state / 'calls').exists()
+        assert not (self.state / 'engine-transaction').exists()
+        assert not (self.state / 'engine-current').exists()
+        assert (self.state / 'engine-ready').resolve() == engine
+        assert (self.state / 'tailscaled.state').read_text() == 'original identity'
+
+    @pytest.mark.parametrize(('candidate', 'new_exit'), [('NeedsLogin', 0), ('Running', 1)])
+    def test_unconfirmed_running_after_apply_restores_identity(self, candidate, new_exit):
+        engine = self.prepare_transaction(current='Running', candidate=candidate, new_exit=new_exit)
+        # Expire the health-check deadline after the first candidate probe.
+        result = self.transaction('''
+          date() {
+            tick=$(cat "$TS_DIR/tick" 2>/dev/null || echo 0)
+            echo $((tick + 21)) > "$TS_DIR/tick"
+            echo "$tick"
+          }
+          engine_apply
+        ''')
+        assert result.returncode != 0
+        assert 'rolling back' in result.stderr
+        assert (self.state / 'calls').read_text().splitlines() == ['stop', 'start', 'stop', 'start']
+        assert not (self.state / 'engine-current').exists()
+        assert (self.state / 'engine-ready').resolve() == engine
+        assert (self.state / 'tailscaled.state').read_text() == 'original identity'
+
+    def test_apply_probes_restored_engine_then_candidate_without_peers(self):
+        engine = self.prepare_transaction(current='Running')
+        journal = self.state / 'engine-transaction'
+        journal.mkdir()
+        (journal / 'previous').write_text('bundled\n')
+        (journal / 'wanted').write_text('1\n')
+        (self.state / 'engine-current').symlink_to(engine)
+        result = self.transaction()
+        assert result.returncode == 0, result.stderr
+        assert (self.state / 'probes').read_text().splitlines() == [
+            f"{root}/bin/tailscale --socket={self.state}/run/socket status --json --peers=false"
+            for root in (self.bundle, engine)
+        ]
 
     def test_successful_apply_prunes_unreferenced_completed_engines(self):
         engine = self.prepare_transaction()

@@ -54,6 +54,21 @@ class RuntimeHarness:
         # Use the same controller path that inotifyd invokes on Android.
         (self.mod / 'control.sh').write_text('#!/bin/sh\nexec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"\n')
 
+    def install_controller(self):
+        """Exercise the installed control.sh, including selection and locking."""
+        shutil.copyfile(ROOT / 'control.sh', self.mod / 'control.sh')
+        shutil.copytree(ROOT / 'scripts', self.bundle / 'scripts')
+        (self.state / 'releases').mkdir()
+        selected = self.state / 'releases/fixture'
+        self.bundle.rename(selected)
+        self.bundle = selected
+        self.bin = selected / 'bin'
+        self.scripts = selected / 'tailscale/scripts'
+        self.service = self.mod / 'control.sh'
+        self.env.update(BUNDLE_DIR=str(selected), PATH=str(self.bin) + ':' + os.environ['PATH'],
+                        KST_LEGACY_DIR=str(self.root / 'absent-legacy'))
+        (self.state / 'current').symlink_to(selected)
+
     def close(self):
         try:
             self.run_command('stop', timeout=15)

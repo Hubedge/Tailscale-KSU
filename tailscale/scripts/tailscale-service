@@ -6,7 +6,7 @@ SCRIPT_DIR=${0%/*}
 runtime_stop() {
   local failed=0
   printf '0\n' > "$RUN_DIR/wanted"
-  remember_module_state
+  remember_module_state "${1:-}"
   # Upgrade cleanup for generations that still used the polling supervisor.
   stop_owned "$SUPERVISOR_PID" "$SUPERVISOR_SCRIPT" || failed=1
   rm -f "$RUN_DIR/web-wanted"
@@ -35,7 +35,7 @@ runtime_start() {
   if migration_required; then set_lifecycle migration-required; echo 'Legacy identity requires explicit migration' >&2; return 1; fi
   inotify_start || { echo 'inotifyd startup failed' >&2; return 1; }
   printf '1\n' > "$RUN_DIR/wanted"
-  remember_module_state
+  remember_module_state enabled
   if ! load_config; then
     set_lifecycle failed
     log ERROR "$CONFIG_ERROR"
@@ -56,7 +56,7 @@ runtime_start() {
 }
 
 runtime_enable() { rm -f "$MODDIR/disable"; runtime_start; }
-runtime_disable() { : > "$MODDIR/disable"; runtime_stop && set_lifecycle disabled; }
+runtime_disable() { : > "$MODDIR/disable" && runtime_stop disabled && set_lifecycle disabled; }
 runtime_toggle() { if module_disabled; then runtime_enable; else runtime_disable; fi; }
 runtime_restart() { runtime_stop >/dev/null && runtime_start; }
 web_restart() {
@@ -73,12 +73,23 @@ module_event() {
   local current=enabled
   module_disabled && current=disabled
   [ "$(cat "$RUN_DIR/module-state" 2>/dev/null)" != "$current" ] || return 0
-  if module_disabled; then
-    runtime_stop && set_lifecycle disabled
+  # A real switch transition supersedes the saved restart intent. Never
+  # replay a rollback for a delayed event that matched the recorded state.
+  if [ -d "$TS_DIR/engine-transaction" ]; then
+    : > "$TS_DIR/engine-transaction/no-restart" || return 1
+  fi
+  if [ "$current" = disabled ]; then
+    runtime_stop disabled && set_lifecycle disabled
   else
     # Check current flags rather than replaying queued filesystem transitions.
     if migration_required || [ -f "$TS_DIR/migration-awaiting-enable" ]; then remember_module_state; return 0; fi
-    runtime_start
+    if [ -d "$TS_DIR/engine-transaction" ]; then
+      # The controller restores the identity and reselects the previous
+      # engine before starting a fresh service process under this same lock.
+      sh "$BUNDLE_DIR/scripts/runtime-control.sh" start 9>&9
+    else
+      runtime_start
+    fi
   fi
 }
 inotify_refresh() { inotify_stop && inotify_start && module_event; }
@@ -91,34 +102,60 @@ version_json() {
 }
 
 status_json() {
-  local enabled=true inotify=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 failure
+  local enabled=true inotify=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 failure peers_omitted=false
   local tailscale_status=null tailscale_prefs=null module_version engine_version warning health saved netfilter web_needed=false
   DIAGNOSTICS=
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
   web_requested && web_needed=true
   module_disabled && enabled=false
-  inotify_health && inotify=running
-  daemon_running && daemon=running
+  # Use the same exit check as stop_owned when identity cannot be verified.
+  if inotify_health; then inotify=running
+  elif ! record_process_gone "$INOTIFY_PID"; then
+    inotify=unknown
+    diagnostic inotifyd-ownership-unknown warning 'Cannot confirm inotifyd ownership or exit'
+  fi
+  if daemon_running; then daemon=running
+  elif ! record_process_gone "$DAEMON_PID"; then
+    daemon=unknown
+    DATA_PLANE=unknown
+    diagnostic daemon-ownership-unknown error 'Cannot confirm tailscaled ownership or exit'
+  fi
   if web_running; then
-    if [ "$config_ok" = 1 ] && tcp_ready "$WEB_LISTEN"; then web=running; else web=unknown; fi
+    if [ "$config_ok" = 1 ] && tcp_ready "$WEB_LISTEN"; then web=running
+    else
+      web=unknown
+      diagnostic web-unavailable warning 'Cannot confirm that the official loopback web panel is ready'
+    fi
+  elif ! record_process_gone "$WEB_PID"; then
+    web=unknown
+    diagnostic web-ownership-unknown warning 'Cannot confirm web panel process ownership or exit'
   fi
   if [ "$daemon" = running ]; then
     if ! owned_alive "$NOTIFY_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE" ||
       ! owned_alive "$RUN_DIR/notify-log.pid" "$SCRIPT_DIR/notify-filter.awk" ||
       ! owned_alive "$RUN_DIR/notify-parent.pid" "$PROCESS_SCRIPT" notify; then
-      diagnostic summary-unavailable warning 'Summary notifications are unavailable; restart to restore automatic description updates'
+      diagnostic summary-unavailable warning 'Cannot verify summary notifications. Restart to restore automatic description updates'
     fi
-    if ! tailscale_status=$(cli_json status status --json); then
-      tailscale_status=null
-      diagnostic api-unavailable error 'Tailscale status timed out, failed, or contained malformed JSON'
-    fi
+    tailscale_status=$(cli_json status status --json) || {
+      if [ "$?" = 2 ] && tailscale_status=$(cli_json status status --json --peers=false); then
+        peers_omitted=true
+        diagnostic peer-status-unavailable warning 'Full status exceeded the size limit. Showing local status without peer routes'
+      else
+        tailscale_status=null
+        diagnostic api-unavailable error 'Tailscale status timed out, failed, or contained malformed JSON'
+      fi
+    }
     if ! tailscale_prefs=$(cli_json prefs debug prefs); then
       tailscale_prefs=null
       diagnostic prefs-unavailable warning 'Tailscale preferences timed out, failed, or contained malformed JSON'
     fi
     if [ "$tailscale_status" != null ] && [ "$config_ok" = 1 ]; then
-      data_plane_health "$tailscale_status" || true
+      if [ "$MODE" = native ] && [ "$peers_omitted" = true ]; then
+        DATA_PLANE=unknown
+      else
+        data_plane_health "$tailscale_status" || true
+      fi
       android_login_diagnostics "$tailscale_status"
       health=$(printf '%s' "$tailscale_status" | json_read health)
       [ -z "$health" ] || diagnostic upstream-health warning 'Tailscale reports health warnings; see tailscale.Health'
@@ -151,16 +188,19 @@ status_json() {
   elif [ "$daemon" = running ]; then
     lifecycle=running
     if { [ "$web_needed" = true ] && [ "$web" != running ]; } || [ "$DATA_PLANE" != running ] || [ -n "$health" ]; then lifecycle=degraded; fi
-    if [ "$web_needed" = true ] && [ "$web" != running ]; then diagnostic web-unavailable warning 'Official loopback web panel is not ready'; fi
+    if [ "$web_needed" = true ] && [ "$web" = stopped ]; then diagnostic web-unavailable warning 'Official loopback web panel is not ready'; fi
     owned_alive "$RUN_DIR/tailscaled-parent.pid" "$PROCESS_SCRIPT" tailscaled || {
       lifecycle=degraded
-      diagnostic process-parent-unavailable warning 'The tailscaled parent process is not running; restart to restore crash recovery'
+      diagnostic process-parent-unavailable warning 'Cannot verify the tailscaled parent process. Restart to restore crash recovery'
     }
     if [ "$inotify" != running ]; then
       lifecycle=degraded
-      diagnostic inotify-unavailable warning 'inotifyd is not running; restart to restore immediate module switching'
+      if [ "$inotify" = stopped ]; then
+        diagnostic inotify-unavailable warning 'inotifyd is not running. Restart to restore immediate module switching'
+      fi
     fi
   elif [ "$saved" = starting ]; then lifecycle=starting
+  elif [ "$daemon" = unknown ]; then lifecycle=failed
   elif [ "$saved" = failed ] || [ "$(sed -n '1p' "$RUN_DIR/wanted" 2>/dev/null)" = 1 ]; then
     lifecycle=failed; diagnostic daemon-stopped error 'Runtime is requested but the owned daemon is stopped'
   fi
@@ -211,7 +251,7 @@ case "$1" in
   web-stop) with_control_lock web_stop ;;
   inotify-start) with_control_lock inotify_start ;;
   inotify-stop) with_control_lock inotify_stop ;;
-  inotify-refresh) with_control_lock inotify_refresh ;;
-  module-event) with_control_lock module_event ;;
+  inotify-refresh) with_control_lock --wait inotify_refresh ;;
+  module-event) with_control_lock --wait module_event ;;
   *) echo 'usage: tailscale-service {enable|disable|toggle|start|stop|restart|status|status-json|logs|web-restart|web-stop|diagnostics}' >&2; exit 2 ;;
 esac

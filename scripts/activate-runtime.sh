@@ -25,18 +25,35 @@ kst_stop_generation() (
   kst_runtime "$old" stop
 )
 
-kst_activate() (
-  candidate=$1
-  wanted=$2
-  old=$(kst_current) || exit 1
-  new=$(kst_generation "$candidate") || exit 1
-  [ "$new" != "$old" ] || exit 0
-  if [ -n "$old" ]; then
+# Finish candidate checks before the installer changes any manager flags.
+kst_checked_generation() (
+  old=$1
+  new=$(kst_generation "$2") || exit 1
+  if [ -n "$old" ] && [ "$new" != "$old" ]; then
     old_code=$(kst_prop "$old" versionCode)
     new_code=$(kst_prop "$new" versionCode)
     [ "$new_code" -gt "$old_code" ] || { kst_error version-not-increasing; exit 1; }
     engine_at_least "$(cat "$new/engine-version")" "$(cat "$old/engine-version")" ||
       { kst_error engine-downgrade-or-invalid-version; exit 1; }
+  fi
+  printf '%s\n' "$new"
+)
+
+kst_activate() (
+  old=$(kst_current) || exit 1
+  new=$(kst_checked_generation "$old" "$1") || exit 1
+  kst_switch_generation "$old" "$new" "$2" "$2"
+)
+
+kst_switch_generation() (
+  old=$1
+  new=$2
+  wanted=$3
+  # A successful install can enable a previously stopped runtime. Rollback
+  # needs the earlier intent and must still honor a newer manager disable.
+  restart_on_failure=$4
+  [ "$new" != "$old" ] || exit 0
+  if [ -n "$old" ]; then
     kst_stop_generation "$old" || { kst_error current-stop-failed; exit 1; }
     if [ -f "$old/tailscale/scripts/tailscale-inotify" ]; then
       kst_runtime "$old" inotify-stop || exit 1
@@ -50,12 +67,22 @@ kst_activate() (
     if [ -f "$new/tailscale/scripts/tailscale-inotify" ]; then
       kst_runtime "$new" inotify-stop || exit 1
     fi
-    printf 'failed\n' > "$TS_DIR/run/lifecycle"
-    printf '1\n' > "$TS_DIR/run/wanted"
+    selected=$new
     if [ -n "$old" ] && cmp -s "$old/engine-version" "$new/engine-version"; then
-      if kst_pointer current "$old"; then
+      kst_pointer current "$old" || exit 1
+      selected=$old
+    fi
+    if [ "$restart_on_failure" = 1 ] && ! module_disabled; then
+      set_lifecycle failed || exit 1
+      printf '1\n' > "$RUN_DIR/wanted" || exit 1
+      if [ "$selected" = "$old" ]; then
         kst_runtime "$old" start || printf '%s\n' rollback-start-failed > "$TS_DIR/run/activation-failure"
       fi
+    fi
+    # The manager must still be able to toggle a stopped generation, even
+    # when a newer engine prevents a safe downgrade to the prior runtime.
+    if [ -n "$old" ] && [ -f "$selected/tailscale/scripts/tailscale-inotify" ]; then
+      kst_runtime "$selected" inotify-start || kst_error rollback-inotify-start-failed
     fi
     kst_error candidate-start-failed
     exit 1

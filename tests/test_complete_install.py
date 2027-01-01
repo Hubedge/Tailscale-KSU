@@ -21,14 +21,19 @@ fixture_command() {
   case "$1" in
     start|enable)
       [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ] || return 41
-      [ ! -f "$BUNDLE_DIR/fail-start" ] || return 42
+      touch "$RUN_DIR/fake-watching"
+      remember_module_state
       printf '1\n' > "$RUN_DIR/wanted"
+      [ ! -f "$BUNDLE_DIR/fail-start" ] || return 42
       touch "$RUN_DIR/fake-running"
       ;;
     stop|disable)
       printf '0\n' > "$RUN_DIR/wanted"
+      remember_module_state
       rm -f "$RUN_DIR/fake-running"
       ;;
+    inotify-start) touch "$RUN_DIR/fake-watching" ;;
+    inotify-stop) rm -f "$RUN_DIR/fake-watching" ;;
     toggle)
       if [ -f "$RUN_DIR/fake-running" ]; then fixture_command stop; else fixture_command start; fi
       ;;
@@ -62,6 +67,16 @@ class TestCompleteInstall:
         built = build(self.source, output)
         assert built.returncode == 0, built.stdout + built.stderr
         return next(output.glob("Tailscale-KSU-v*.zip"))
+
+    def failed_update(self, *, disable_during_start=False):
+        metadata = self.source / "module.prop"
+        metadata.write_text(re.sub(r"(?m)^versionCode=(\d+)$",
+                                   lambda match: f"versionCode={int(match[1]) + 1}",
+                                   metadata.read_text()))
+        service = self.source / "tailscale/scripts/tailscale-service"
+        fail = 'printf later > "$MODDIR/disable"; return 42' if disable_during_start else 'return 42'
+        service.write_text(SERVICE.replace('[ ! -f "$BUNDLE_DIR/fail-start" ] || return 42', fail))
+        return self.build("failed-update")
 
     def device(self, name):
         base = self.base / name
@@ -266,24 +281,97 @@ touch "$KST_ACTIVE_DIR/update"
         assert trace == Path(env["TRACE"]).read_bytes()
         assert hook.read_text() == "#!/bin/sh\n# independently owned\n"
 
-    def test_same_engine_failed_start_restores_runtime_and_preserves_presentation(self):
+    @pytest.mark.parametrize("intent", ["running", "stopped", "disable", "remove", "late-disable"])
+    def test_same_engine_failed_start_restores_runtime_and_preserves_presentation(self, intent):
         env = self.device("rollback")
         self.install(env)
         state = Path(env["TS_DIR"])
+        active = Path(env["KST_ACTIVE_DIR"])
+        if intent in ("disable", "remove"):
+            (active / intent).write_text("original")
+        if intent in ("stopped", "disable", "remove"):
+            subprocess.run(["sh", str(active / "control.sh"), "stop"], env=env, check=True, timeout=10)
         before = self.presentation(env)
         current = (state / "current").resolve()
-        metadata = self.source / "module.prop"
-        metadata.write_text(re.sub(r"(?m)^versionCode=(\d+)$",
-                                   lambda match: f"versionCode={int(match[1]) + 1}",
-                                   metadata.read_text()))
-        service = self.source / "tailscale/scripts/tailscale-service"
-        service.write_text(SERVICE.replace('[ ! -f "$BUNDLE_DIR/fail-start" ] || return 42', 'return 42'))
-        update = self.build("failed-update")
+        trace = Path(env["TRACE"])
+        trace.write_text("")
+        update = self.failed_update(disable_during_start=intent == "late-disable")
         self.install(env, update, ok=False)
         assert current == (state / "current").resolve()
         assert before == self.presentation(env)
-        assert (state / "run/fake-running").is_file()
+        assert (state / "run/fake-running").is_file() == (intent == "running")
+        assert (state / "run/wanted").read_text().strip() == ("1" if intent == "running" else "0")
+        assert (state / "run/fake-watching").is_file()
+        assert (active / "disable").is_file() == (intent in ("disable", "late-disable"))
+        assert (active / "remove").is_file() == (intent == "remove")
+        if intent in ("disable", "remove"):
+            assert (active / intent).read_text() == "original"
+        if intent == "late-disable":
+            assert (active / "disable").read_text() == "later"
+        if intent != "running":
+            assert trace.read_text().count(":start\n") == 1
         assert (state / "run/activation-failure").is_file()
+
+    def test_rejected_same_version_update_preserves_manager_flags(self):
+        env = self.device("rejected")
+        self.install(env)
+        active = Path(env["KST_ACTIVE_DIR"])
+        (active / "disable").touch()
+        (active / "remove").touch()
+        trace = Path(env["TRACE"])
+        trace.write_text("")
+        (self.source / "webroot/index.html").write_text("changed")
+        result = self.install(env, self.build("same-version"), ok=False)
+        assert "version-not-increasing" in result.stderr
+        assert (active / "disable").is_file()
+        assert (active / "remove").is_file()
+        assert trace.read_text() == ""
+
+    @pytest.mark.parametrize("flag", ["disable", "remove"])
+    def test_manager_decision_during_preparation_aborts_reinstall(self, flag):
+        env = self.device("manager-decision")
+        self.install(env)
+        active = Path(env["KST_ACTIVE_DIR"])
+        if flag == "disable":
+            (active / flag).write_text("original")
+        trace = Path(env["TRACE"])
+        trace.write_text("")
+        command = active.parents[1] / "commands/cp"
+        command.write_text('#!/bin/sh\ncase "$*" in *webroot*)\n'
+                           f'  rm -f "$MODDIR/{flag}"\n  printf later > "$MODDIR/{flag}" ;;\nesac\n'
+                           f'exec "{shutil.which("cp")}" "$@"\n')
+        command.chmod(0o755)
+        self.install(env, ok=False)
+        assert (active / flag).read_text() == "later"
+        assert trace.read_text() == ""
+
+    def test_failed_engine_upgrade_keeps_manager_watcher_without_downgrading(self):
+        env = self.device("engine-upgrade")
+        self.install(env)
+        state = Path(env["TS_DIR"])
+        before = (state / "current").resolve()
+        (self.source / "files/VERSION.txt").write_text("1.102.4\n")
+        self.install(env, self.failed_update(), ok=False)
+        assert (state / "current").resolve() != before
+        assert (state / "run/fake-watching").is_file()
+        assert not (state / "run/fake-running").exists()
+
+    def test_failed_reinstall_after_start_restores_disabled_state(self):
+        env = self.device("failed-publication")
+        self.install(env)
+        active = Path(env["KST_ACTIVE_DIR"])
+        state = Path(env["TS_DIR"])
+        (active / "disable").touch()
+        subprocess.run(["sh", str(active / "control.sh"), "stop"], env=env, check=True, timeout=10)
+        command = active.parents[1] / "commands/mv"
+        command.write_text('#!/bin/sh\ncase "$*" in *service-entry.sh*) exit 47;; esac\n'
+                           f'exec "{shutil.which("mv")}" "$@"\n')
+        command.chmod(0o755)
+        self.install(env, ok=False)
+        assert (active / "disable").is_file()
+        assert (state / "run/wanted").read_text().strip() == "0"
+        assert not (state / "run/fake-running").exists()
+        assert (state / "run/fake-watching").is_file()
 
     @pytest.mark.skipif(not (shutil.which("mksh") and shutil.which("busybox")), reason="Requires mksh and BusyBox")
     def test_complete_install_under_mksh_and_busybox_preserves_control_lock(self):

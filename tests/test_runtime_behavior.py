@@ -903,6 +903,21 @@ case "$mode" in''')
         assert time.monotonic() - started < 5
         assert self.status()['components']['daemon'] == 'stopped'
 
+    def test_large_peer_list_does_not_block_daemon_or_panel_startup(self):
+        self.write_status(Peer={str(i): {'DNSName': 'node.example.ts.net.', 'Extra': 'x' * 1024}
+                                for i in range(512)})
+        assert (self.root / 'status.json').stat().st_size > 524288
+        self.start()
+        status = self.status()
+        assert status['components']['daemon'] == 'running'
+        assert status['components']['web'] == 'running'
+        # An unreadable peer list must not count as successful route checks.
+        assert status['tailscale']['BackendState'] == 'Running'
+        assert status['tailscale']['TailscaleIPs'] == ['100.100.1.1']
+        assert status['components']['dataPlane'] == 'unknown'
+        assert status['lifecycle'] == 'degraded'
+        assert 'peer-status-unavailable' in {d['code'] for d in status['diagnostics']}
+
     def test_cli_timeout_and_malformed_json_are_visible(self):
         self.start()
         (self.root / 'cli-hang').touch()

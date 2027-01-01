@@ -102,4 +102,9 @@ kst_command() {
   return "$result"
 }
 
-with_control_lock kst_command "$1"
+# Filesystem callbacks have no caller to retry on timeout. Wait without
+# polling, then recheck the selected generation and the current manager flags.
+case "$1" in
+  module-event|inotify-refresh) with_control_lock --wait kst_command "$1" ;;
+  *) with_control_lock kst_command "$1" ;;
+esac

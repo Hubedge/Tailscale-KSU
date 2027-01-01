@@ -13,7 +13,7 @@ tunnel_start() {
   module_disabled && return 1
   # Native networking belongs to tailscaled. Missing state is diagnosed, not reset.
   [ "$MODE" = native ] && return 0
-  tunnel_health && return 0
+  if userspace_helper_ready; then userspace_route_ready; return $?; fi
   owned_alive "$TUNNEL_PID" "$TUNNEL_BIN" && return 1
   [ -x "$TUNNEL_BIN" ] || return 1
   local template="$BUNDLE_DIR/tailscale/config/hev-socks5-tunnel.yaml" config="$RUN_DIR/hev-socks5-tunnel.yaml" deadline
@@ -21,7 +21,7 @@ tunnel_start() {
   launch_logged tunnel "$TUNNEL_PID" "$TUNNEL_BIN" '' "$TUNNEL_BIN" "$config" || return 1
   deadline=$(($(date +%s) + KST_START_TIMEOUT))
   while [ "$(date +%s)" -lt "$deadline" ]; do
-    if tunnel_health; then
+    if userspace_helper_ready && socket_ready; then
       if add_userspace_route; then
         commit_process tunnel || return 1
         return 0
