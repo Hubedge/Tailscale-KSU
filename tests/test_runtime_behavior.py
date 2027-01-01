@@ -166,23 +166,57 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert self.status()['components']['daemon'] == 'running'
 
     def test_in_progress_migration_blocks_start_and_is_visible(self):
+        self.install_controller()
         (self.state / 'migration.pending').mkdir()
         (self.state / 'tailscaled.state').write_text('IMPORTED')
+        (self.state / 'migration-awaiting-enable').touch()
         assert self.status()['lifecycle'] == 'migration-required'
-        assert self.run_command('start').returncode != 0
+        assert self.run_command('enable').returncode != 0
         assert not (self.root / 'starts').exists()
         (self.mod / 'disable').touch()
         disabled = self.status()
         assert disabled['lifecycle'] == 'disabled'
         assert 'migration-required' in {item['code'] for item in disabled['diagnostics']}
 
-    def test_migration_origin_prevents_pending_fresh_defaults_rewrite(self):
+    def test_engine_recovery_preserves_conflicting_migration_and_snapshot(self):
+        self.install_controller()
+        (self.state / 'migration-awaiting-enable').touch()
+        (self.state / 'tailscaled.state').write_text('IMPORTED')
+        journal = self.state / 'engine-transaction'
+        journal.mkdir()
+        (journal / 'previous').write_text('bundled\n')
+        (journal / 'wanted').write_text('1\n')
+        (journal / 'snapshot-ready').touch()
+        (journal / 'state-existed').touch()
+        (journal / 'tailscaled.state').write_text('SAVED')
+        result = self.run_command('boot')
+        assert result.returncode != 0
+        assert 'engine-migration-identity-conflict' in result.stderr
+        assert (self.state / 'tailscaled.state').read_text() == 'IMPORTED'
+        assert (journal / 'tailscaled.state').read_text() == 'SAVED'
+        assert not (self.root / 'starts').exists()
+
+    def test_migration_waits_for_enable_and_preserves_preferences(self):
+        self.install_controller()
         (self.state / 'tailscaled.state').write_text('IMPORTED')
         (self.state / 'migration-origin').touch()
-        (self.state / 'migration-awaiting-enable').touch()
+        awaiting = self.state / 'migration-awaiting-enable'
+        awaiting.touch()
         (self.state / 'fresh-defaults.pending').touch()
-        assert 'migrat' in json.dumps(self.status()['diagnostics']).lower()
-        self.start()
+        assert self.run_command('toggle').returncode == 0
+        assert (self.mod / 'disable').exists()
+        (self.mod / 'disable').unlink()
+        assert self.run_command('module-event').returncode == 0
+        assert self.run_command('boot').returncode == 0
+        assert self.run_command('start').returncode != 0
+        assert self.run_command('restart').returncode != 0
+        assert 'migration-awaiting-enable' in {item['code'] for item in self.status()['diagnostics']}
+        assert not (self.root / 'starts').exists()
+        assert awaiting.exists()
+        result = self.run_command('enable')
+        assert result.returncode == 0, result.stderr
+        assert self.status()['components']['daemon'] == 'running'
+        assert not awaiting.exists()
         assert not (self.root / 'sets').exists()
 
     def test_pid_starttime_prevents_reused_pid_termination(self):

@@ -33,6 +33,7 @@ KST_CLI_TIMEOUT=${KST_CLI_TIMEOUT:-3}
 KST_START_TIMEOUT=${KST_START_TIMEOUT:-15}
 KST_STOP_TIMEOUT=${KST_STOP_TIMEOUT:-3}
 KST_STAGED_DIR=${KST_STAGED_DIR:-/data/adb/modules_update/tailscale-ksu}
+KST_LEGACY_DIR=${KST_LEGACY_DIR:-/data/adb/tailscale}
 export BUNDLE_DIR MODDIR TS_DIR KST_SHELL KST_BUSYBOX
 umask 077
 
@@ -621,6 +622,37 @@ tcp_ready() {
 }
 
 module_disabled() { [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; }
+
+# A pending journal takes precedence even after the identity was published.
+read_migration_state() {
+  if [ -e "$TS_DIR/migration.pending" ] || [ -L "$TS_DIR/migration.pending" ]; then
+    MIGRATION_STATE=migration-incomplete
+  elif [ -e "$TS_DIR/migration-awaiting-enable" ] || [ -L "$TS_DIR/migration-awaiting-enable" ]; then
+    MIGRATION_STATE=awaiting-enable
+  elif [ -e "$STATE_FILE" ]; then
+    MIGRATION_STATE=destination-exists
+  else
+    MIGRATION_STATE=no-legacy-identity
+    for LEGACY_STATE in "$KST_LEGACY_DIR/tailscaled.state" "$KST_LEGACY_DIR/tmp/tailscaled.state"; do
+      if [ -e "$LEGACY_STATE" ] || [ -L "$LEGACY_STATE" ]; then
+        MIGRATION_STATE=migration-required
+        break
+      fi
+    done
+  fi
+}
+
+identity_allows_start() {
+  read_migration_state
+  # A destination link could point straight back to the legacy login.
+  [ ! -L "$STATE_FILE" ] || { echo 'Symlinked Tailscale identity refused' >&2; return 1; }
+  case "$MIGRATION_STATE" in
+    no-legacy-identity|destination-exists) return 0 ;;
+    awaiting-enable) [ "${1:-}" = enable ] && [ -f "$STATE_FILE" ] ;;
+    *) return 1 ;;
+  esac
+}
+
 daemon_running() { owned_alive "$DAEMON_PID" "$TAILSCALED_BIN" "--socket=$SOCKET_FILE"; }
 web_running() { owned_alive "$WEB_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE"; }
 

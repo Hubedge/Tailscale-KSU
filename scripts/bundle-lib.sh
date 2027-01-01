@@ -156,12 +156,3 @@ kst_cleanup_versions() {
   kst_prune_versions || kst_error 'Version cleanup failed; will retry at the next cleanup opportunity'
   return 0
 }
-
-kst_require_identity_choice() {
-  [ ! -e "$TS_DIR/migration.pending" ] || { kst_error migration-incomplete; return 1; }
-  if [ ! -e "$TS_DIR/tailscaled.state" ] && \
-    { [ -e "$KST_LEGACY_DIR/tailscaled.state" ] || [ -e "$KST_LEGACY_DIR/tmp/tailscaled.state" ]; }; then
-    kst_error migration-required
-    return 1
-  fi
-}

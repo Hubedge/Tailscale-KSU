@@ -213,11 +213,10 @@ touch "$KST_ACTIVE_DIR/update"
         env = self.device("existing")
         state = Path(env["TS_DIR"])
         (state / "config").mkdir(parents=True)
-        identity = b'{"fixture":"already-migrated-identity"}\n'
+        identity = b'{"fixture":"existing-identity"}\n'
         config = b"MODE=userspace\nDEVICE_HOSTNAME=unchanged\n"
         (state / "tailscaled.state").write_bytes(identity)
         (state / "config/module.conf").write_bytes(config)
-        (state / "migration-awaiting-enable").touch()
         legacy = Path(env["KST_LEGACY_DIR"])
         legacy.mkdir()
         (legacy / "tailscaled.state").write_bytes(b"legacy identity must not replace the selected identity")
@@ -233,35 +232,63 @@ touch "$KST_ACTIVE_DIR/update"
         assert (state / "run/fake-running").exists()
         assert identity == (state / "tailscaled.state").read_bytes()
         assert config == (state / "config/module.conf").read_bytes()
-        assert not (state / "migration-awaiting-enable").exists()
         assert not (active / "disable").exists()
         assert not (active / "remove").exists()
         assert not (active / "webroot/obsolete.js").exists()
 
-    @pytest.mark.parametrize("blocked", ["legacy", "pending"])
-    def test_legacy_identity_and_pending_migration_install_ui_without_legacy_commands(self, blocked):
-        env = self.device(blocked)
-        legacy = Path(env["KST_LEGACY_DIR"])
-        legacy.mkdir()
+    @pytest.mark.parametrize("expected", ["migration-required", "migration-incomplete", "awaiting-enable"])
+    def test_install_preserves_migration_and_keeps_manager_available(self, expected):
+        env = self.device(expected)
+        state = Path(env["TS_DIR"])
+        active = Path(env["KST_ACTIVE_DIR"])
+        legacy = Path(env["KST_LEGACY_DIR"]) / "tmp/tailscaled.state"
         old = Path(env["KST_LEGACY_MODULE"])
         old.mkdir()
         (old / "control.sh").write_text('#!/bin/sh\ntouch "$TRACE.legacy"\n')
         original = b'{"fixture":"legacy-identity"}\n'
-        if blocked == "legacy":
-            (legacy / "tailscaled.state").write_bytes(original)
+        if expected == "migration-required":
+            legacy.parent.mkdir(parents=True)
+            legacy.write_bytes(original)
         else:
-            (Path(env["TS_DIR"]) / "migration.pending").mkdir(parents=True)
+            (state / "config").mkdir(parents=True)
+            (state / "config/module.conf").write_text("DEVICE_HOSTNAME=migrated\n")
+            (state / "migration-origin").write_text("legacy-copy-preserve-prefs\n")
+            (state / "migration-awaiting-enable").touch()
+            (state / "tailscaled.state").write_bytes(original)
+            if expected == "migration-incomplete":
+                (state / "migration.pending").mkdir()
         self.install(env)
-        state = Path(env["TS_DIR"])
+        if expected == "awaiting-enable":
+            self.install(env)
+            # An older importer could publish the identity after a stopped
+            # engine transaction had taken a snapshot without one.
+            journal = state / "engine-transaction"
+            journal.mkdir()
+            (journal / "previous").write_text("bundled\n")
+            (journal / "wanted").write_text("0\n")
+            (journal / "snapshot-ready").touch()
+            self.prepare_update()
+            self.install(env, self.build("update"))
+            assert not journal.exists()
         assert (state / "current").is_symlink()
-        assert (Path(env["KST_ACTIVE_DIR"]) / "webroot/index.html").is_file()
+        assert (active / "webroot/index.html").is_file()
+        status = subprocess.run(["sh", str(active / "control.sh"), "migration-status"], env=env,
+                                capture_output=True, text=True, timeout=10, check=True)
+        assert json.loads(status.stdout)["state"] == expected
+        assert (state / "run/fake-watching").exists()
+        assert ":start\n" not in Path(env["TRACE"]).read_text()
         assert not (state / "run/fake-running").exists()
-        assert not (state / "tailscaled.state").exists()
         assert not Path(env["TRACE"] + ".legacy").exists()
         assert not (old / "disable").exists()
         assert not (old / "remove").exists()
-        if blocked == "legacy":
-            assert original == (legacy / "tailscaled.state").read_bytes()
+        if expected == "migration-required":
+            assert original == legacy.read_bytes()
+            assert not (state / "tailscaled.state").exists()
+        else:
+            assert (state / "migration-awaiting-enable").is_file()
+            assert (state / "migration-origin").read_text() == "legacy-copy-preserve-prefs\n"
+            assert (state / "config/module.conf").read_text() == "DEVICE_HOSTNAME=migrated\n"
+            assert (state / "tailscaled.state").read_bytes() == original
 
     def test_tampered_zip_preserves_active_presentation_and_runtime(self):
         env = self.device("tamper")

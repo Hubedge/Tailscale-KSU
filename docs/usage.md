@@ -119,25 +119,34 @@ a system mount. It retains `skip_mount` and does not configure SUSFS.
 
 ## Legacy migration
 
-Migration applies only to retained data from the retired `magisk-tailscaled`
-module ID. Existing `tailscale-ksu` installations upgrade normally and
-need no migration.
+Existing `tailscale-ksu` installations keep their login and configuration on
+upgrade. The importer is only for `magisk-tailscaled` data under
+`/data/adb/tailscale`. It checks `tailscaled.state` there first, then
+`tmp/tailscaled.state`. It does not import `kernelsu-tailscaled`.
 
-1. Stop the legacy service explicitly and disable its module. Do not run an old
-   uninstall script that deletes its identity.
-2. Install the new module and invoke **Migrate legacy identity** in its
-   dashboard, or run `control.sh migrate-legacy`.
-3. Migration verifies that old and new daemons and watchers are stopped, then
-   copies identity and validated configuration. It does not move, delete,
-   replace, or log legacy state. An existing destination or unrelated
-   configuration stops the operation.
-4. Enable the new module explicitly after migration. Migration itself leaves it
-   stopped.
+1. Stop and disable the old module. **Keep the old files.** Some versions
+   [delete the entire data directory on uninstall](https://github.com/ryukora/Magisk-Tailscaled/blob/v1.106.6.0/uninstall.sh#L1).
+   If migration reports `migration-requires-stopped-runtimes`, check that the
+   old switch listener has also exited. Disabling the module can leave it
+   running. Keep both daemons stopped throughout the copy.
+2. Install Tailscale for KSU. When it finds an old login and has no identity
+   of its own, it waits for your choice. Select **Migrate legacy identity**
+   in the dashboard or run `control.sh migrate-legacy` as root. This copies the
+   login and any validated `config/module.conf` without replacing existing
+   files. Keep the old module disabled to avoid running the same identity twice.
+3. Once `control.sh migration-status` shows `awaiting-enable`, choose **Enable**
+   in the dashboard or run `control.sh enable`. Rebooting, reinstalling,
+   toggling the manager switch, `start` and `restart` all leave this step pending.
 
-Interrupted migration records a hash-checked journal. Repeating it resumes only
-matching transaction-owned data; changed destination content is preserved for
-inspection. `migration-status` reports incomplete migration, awaiting enable,
-existing destination, or absent legacy state.
+For `migration-incomplete`, repeat the migration action. It verifies the saved
+copy before resuming, even if the original files have since disappeared. A
+changed copy or conflicting destination stops the import. Preserve both copies
+for inspection.
+
+If you see `engine-recovery-required`, run `control.sh stop` and then
+`control.sh engine-recover` before retrying. If recovery reports
+`engine-migration-identity-conflict`, the saved login and the migration
+destination disagree. Recovery keeps both in place and blocks startup.
 
 ## Data and uninstall
 

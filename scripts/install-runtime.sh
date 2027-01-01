@@ -4,8 +4,7 @@
 BUNDLE_DIR=$(cd "$1" && pwd -P) || exit 1
 MODDIR=${KST_ACTIVE_DIR:-/data/adb/modules/tailscale-ksu}
 TS_DIR=${TS_DIR:-/data/adb/tailscale-ksu}
-KST_LEGACY_DIR=${KST_LEGACY_DIR:-/data/adb/tailscale}
-export BUNDLE_DIR MODDIR TS_DIR KST_LEGACY_DIR
+export BUNDLE_DIR MODDIR TS_DIR
 
 . "$BUNDLE_DIR/scripts/bundle-lib.sh"
 kst_verify_bundle "$BUNDLE_DIR" || exit 1
@@ -90,11 +89,13 @@ kst_install_complete() (
       [ -f "$MODDIR/$flag" ] && ln "$MODDIR/$flag" "$prepared/$flag" || exit 1
     fi
   done
-  # Finish a pending engine rollback using the installed controller before
-  # activating a different module generation or touching its manager view.
+  # Use the verified rollback logic even when the installed controller
+  # predates migration protection. Its runtime still owns the processes.
   existing=$(kst_current) || exit 1
+  [ ! -L "$STATE_FILE" ] || { kst_error symlink-destination-identity; exit 1; }
   if [ -d "$TS_DIR/engine-transaction" ] && [ -n "$existing" ]; then
-    BUNDLE_DIR="$existing" sh "$existing/scripts/runtime-control.sh" engine-recover 9>&9 || exit 1
+    . "$BUNDLE_DIR/tailscale/scripts/engine-update.sh"
+    engine_recover "$existing" || exit 1
   fi
 
   # Prepare the entire manager view before stopping or selecting any runtime.
@@ -126,8 +127,8 @@ kst_install_complete() (
   chmod 0755 "$prepared/service-entry.sh" || exit 1
 
   wanted=1
-  if ! kst_require_identity_choice; then wanted=0; fi
-  if ! module_disabled && [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" = 1 ]; then
+  identity_allows_start || wanted=0
+  if [ "$wanted" = 1 ] && ! module_disabled && [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" = 1 ]; then
     was_wanted=1
   fi
   selected=$(kst_checked_generation "$existing" "$BUNDLE_DIR") || exit 1
@@ -151,15 +152,15 @@ kst_install_complete() (
     if [ "$selected" = "$existing" ]; then kst_runtime "$selected" start || exit 1; fi
   else
     kst_runtime "$selected" stop || exit 1
-    set_lifecycle migration-required || exit 1
   fi
 
   kst_runtime "$selected" inotify-start || exit 1
   module_disabled && exit 1
-  if [ "$wanted" = 1 ]; then rm -f "$TS_DIR/migration-awaiting-enable" || exit 1; fi
   committed=1
   if [ "$wanted" = 1 ]; then
     printf '%s\n' '- Runtime installed and started; existing identity and configuration preserved'
+  elif [ "$MIGRATION_STATE" = awaiting-enable ]; then
+    printf '%s\n' '- Migrated identity preserved. Choose Enable in the dashboard to start the service.'
   else
     printf '%s\n' '- Runtime and manager installed; service stopped pending explicit identity migration'
   fi

@@ -4,9 +4,7 @@ MODDIR=${MODDIR:-/data/adb/modules/tailscale-ksu}
 MODDIR=$(cd "$MODDIR" && pwd -P) || exit 1
 TS_DIR=${TS_DIR:-/data/adb/tailscale-ksu}
 KST_STAGED_DIR=${KST_STAGED_DIR:-/data/adb/modules_update/tailscale-ksu}
-KST_LEGACY_DIR=${KST_LEGACY_DIR:-/data/adb/tailscale}
-KST_LEGACY_MODULE=${KST_LEGACY_MODULE:-/data/adb/modules/magisk-tailscaled}
-export MODDIR TS_DIR KST_STAGED_DIR KST_LEGACY_DIR KST_LEGACY_MODULE
+export MODDIR TS_DIR KST_STAGED_DIR
 
 BUNDLE_DIR=${BUNDLE_DIR:-${0%/scripts/*}}
 export BUNDLE_DIR
@@ -27,12 +25,13 @@ kst_dispatch() {
       return $?
     fi
   fi
+  # Turning the module off must never consume a pending Enable or start recovery.
+  if [ "$1" = toggle ] && ! module_disabled; then set -- disable; fi
   # A later explicit stop must supersede the running intent saved by an
   # interrupted engine update. A marker leaves the journal metadata intact.
   if [ -d "$TS_DIR/engine-transaction" ]; then
     case "$1" in
       stop|disable) : > "$TS_DIR/engine-transaction/no-restart" || return 1 ;;
-      toggle) if ! module_disabled; then : > "$TS_DIR/engine-transaction/no-restart" || return 1; fi ;;
     esac
   fi
   case "$1" in
@@ -51,8 +50,11 @@ kst_dispatch() {
         set_lifecycle disabled
         return 0
       fi
-      [ ! -f "$TS_DIR/migration-awaiting-enable" ] || return 0
-      kst_require_identity_choice || return 1
+      if ! identity_allows_start; then
+        [ "$MIGRATION_STATE" = awaiting-enable ] && return 0
+        kst_error "$MIGRATION_STATE"
+        return 1
+      fi
       existing=$(kst_current) || return 1
       manager_version=$(sed -n 's/^versionCode=//p' "$BUNDLE_DIR/module.prop" 2>/dev/null | head -n 1)
       current_version=$(sed -n 's/^versionCode=//p' "$existing/module.prop" 2>/dev/null | head -n 1)
@@ -68,9 +70,8 @@ kst_dispatch() {
       ;;
     start|enable|restart|toggle)
       engine_recover || return 1
-      kst_require_identity_choice || return 1
+      identity_allows_start "$1" || { kst_error "$MIGRATION_STATE"; return 1; }
       kst_prepare_initial || return 1
-      rm -f "$TS_DIR/migration-awaiting-enable"
       kst_runtime "$(kst_current)" "$1"
       ;;
     stop|disable|status|status-json|logs|diagnostics|web-restart|web-stop|inotify-start|inotify-stop|inotify-refresh|module-event)
