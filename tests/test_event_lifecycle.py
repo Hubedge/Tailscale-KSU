@@ -12,6 +12,7 @@ import pytest
 from tests.runtime import mismatched_inode
 from tests.runtime.harness import ROOT
 from tests.support import replace_once
+from tests.support.package import write_bundle_manifest
 
 
 @pytest.mark.skipif(os.name != "posix" or not Path("/proc").exists(), reason="Linux events required")
@@ -134,23 +135,43 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         assert (self.state / "run/wanted").read_text() == "0\n"
         assert self.status()["components"]["daemon"] == "stopped"
 
-    def stage_upgrade(self):
+    def prepare_manager_upgrade(self):
         self.runtime.install_controller()
         (self.runtime.bundle / "engine-version").write_text("1.102.3\n")
-        staged = Path(self.runtime.env["KST_STAGED_DIR"])
-        shutil.copytree(self.runtime.bundle, staged, ignore=shutil.ignore_patterns("__pycache__"))
-        shutil.copy(self.mod / "control.sh", staged)
-        (staged / "module.prop").write_text("id=tailscale-ksu\nversion=2.0.0-beta.2\nversionCode=20000002\n")
-        (staged / "bundle.sha256").write_text("".join(
-            f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.relative_to(staged).as_posix()}\n"
-            for file in sorted(staged.rglob("*")) if file.is_file()
-        ))
+        shutil.copytree(self.runtime.bundle, self.mod, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (self.mod / "module.prop").write_text("id=tailscale-ksu\nversion=2.1.1\nversionCode=20100001\n")
+        write_bundle_manifest(self.mod)
+        (self.mod / "update").touch()
+
+    def test_upgrade_requires_ownership_before_stopping_old_subscriber(self):
+        self.prepare_manager_upgrade()
+        # Only the previous generation has a long-lived notification CLI.
+        cli = self.runtime.bin / "tailscale"
+        cli.write_text("#!/usr/bin/env python3\nimport signal\nsignal.pause()\n")
+        subscriber = subprocess.Popen([cli, f"--socket={self.state}/run/tailscaled.sock", "debug", "watch-ipn"])
+        try:
+            result = self.runtime.common(
+                f'write_pid "$RUN_DIR/notify.pid" {subscriber.pid} "$TAILSCALE_BIN" "--socket=$SOCKET_FILE"')
+            assert result.returncode == 0, result.stderr
+            with mismatched_inode(self.runtime, "notify"):
+                result = self.run("boot")
+                assert result.returncode != 0 and "current-stop-failed" in result.stderr
+                assert subscriber.poll() is None
+            result = self.run("boot")
+            assert result.returncode == 0, result.stderr
+            assert subscriber.wait(timeout=2) == -signal.SIGTERM
+            assert not (self.state / "run/notify.pid").exists()
+            assert self.status()["components"]["daemon"] == "running"
+        finally:
+            subscriber.kill()
+            subscriber.wait()
 
     def test_failed_upgrade_keeps_manager_disable_working_with_unresolved_web(self):
-        self.stage_upgrade()
-        self.runtime.start()
+        self.prepare_manager_upgrade()
+        self.runtime.start(web_autostart=True)
         with mismatched_inode(self.runtime, "web"):
-            result = self.run("apply-staged")
+            result = self.run("boot")
             assert result.returncode != 0 and "current-stop-failed" in result.stderr
             assert (self.state / "current").resolve() == self.runtime.bundle
             assert (self.state / "run/wanted").read_text().strip() == "1"
@@ -164,14 +185,15 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
             assert components["web"] == "unknown"
 
     def test_disable_during_failed_pointer_change_allows_later_enable(self):
-        self.stage_upgrade()
+        self.prepare_manager_upgrade()
         self.runtime.start()
         # The old watcher has stopped when the controller publishes current.
         move = self.runtime.bin / "mv"
         move.write_text('#!/bin/sh\ncase "$*" in *" $TS_DIR/current") touch "$MODDIR/disable"; exit 47 ;; esac\n'
                         f'exec "{shutil.which("mv")}" "$@"\n')
         move.chmod(0o755)
-        assert self.run("apply-staged").returncode != 0
+        assert self.run("boot").returncode != 0
+        assert (self.mod / "disable").exists()
         assert (self.state / "current").resolve() == self.runtime.bundle
         components = self.status()["components"]
         assert components["daemon"] == "stopped"
@@ -237,15 +259,14 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
 
     @pytest.mark.parametrize("autostart", [True, False], ids=["autostart", "on-demand"])
     def test_web_demand_recovery_stop_and_restart(self, autostart):
-        self.runtime.set_config(self.runtime.config.replace(
-            "WEB_AUTOSTART=true", f"WEB_AUTOSTART={str(autostart).lower()}"))
-        self.runtime.start()
+        self.runtime.start(web_autostart=autostart)
         daemon = self.pid("tailscaled")
         if not autostart:
             self.assert_panel_off()
             assert self.run("web-restart").returncode == 0
-        assert self.status()["webRequested"]
-        assert self.status()["components"]["web"] == "running"
+        status = self.status()
+        assert status["webRequested"]
+        assert status["components"]["web"] == "running"
         original = self.pid("web")
         os.kill(original, signal.SIGKILL)
         self.eventually(lambda: self.pid("web") != original and
@@ -258,8 +279,9 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         assert self.run("restart").returncode == 0
         assert not (self.state / "run/web-wanted").exists()
         if autostart:
-            assert self.status()["webRequested"]
-            assert self.status()["components"]["web"] == "running"
+            status = self.status()
+            assert status["webRequested"]
+            assert status["components"]["web"] == "running"
         else:
             self.assert_panel_off()
 
@@ -269,7 +291,7 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         deadline = time.monotonic() + 1.2
         while True:
             status = self.status()
-            assert status["lifecycle"] == "running"
+            assert status["lifecycle"] == "running", status["diagnostics"]
             assert status["components"]["web"] == "stopped"
             assert status["components"]["daemon"] == "running"
             assert not status["webRequested"]
@@ -373,7 +395,6 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
             "load_config || exit 1",
         )
         replace_once(script, '"$failures" -ge 5', '"$failures" -ge 1')
-        self.runtime.set_config(self.runtime.config.replace("WEB_AUTOSTART=true", "WEB_AUTOSTART=false"))
         self.runtime.start()
         old = self.pid("tailscaled")
         os.kill(old, signal.SIGKILL)
@@ -506,8 +527,7 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         self.runtime.start()
         original = self.pid("inotifyd")
         record = self.state / "run/inotifyd.pid"
-        # Reproduce the actual beta.1 record as well as its deleted executable.
-        record.write_text('\n'.join(record.read_text().splitlines()[:5]) + '\n')
+        assert len(record.read_text().splitlines()) == 6
         replacement = self.runtime.bin / "new-busybox"
         shutil.copyfile(binary, replacement)
         replacement.chmod(0o755)
@@ -522,40 +542,3 @@ exec "$KST_SHELL" "$BUNDLE_DIR/tailscale/scripts/tailscale-service" "$@"
         self.eventually(lambda: self.status()["components"]["daemon"] == "running")
         assert self.run("inotify-stop").returncode == 0
         assert self.status()["components"]["inotifyd"] == "stopped"
-
-    @pytest.mark.skipif(not os.environ.get("KST_TEST_INOTIFY_BUSYBOX"), reason="Real BusyBox inotifyd binary required")
-    def test_upgrade_stops_beta1_processes_after_busybox_replacement(self):
-        import shlex
-        directory = self.runtime.bin / "replaceable"
-        directory.mkdir()
-        binary = directory / "busybox"
-        shutil.copyfile(os.environ["KST_TEST_INOTIFY_BUSYBOX"], binary)
-        binary.chmod(0o755)
-        (self.runtime.bin / "inotifyd").write_text(
-            '#!/bin/sh\nexec ' + shlex.quote(str(binary)) + ' inotifyd "$@"\n')
-        self.runtime.start()
-        record = self.state / "run/inotifyd.pid"
-        record.write_text('\n'.join(record.read_text().splitlines()[:5]) + '\n')
-        replacement = directory / "new"
-        shutil.copyfile(binary, replacement)
-        replacement.chmod(0o755)
-        replacement.replace(binary)
-        # Install beta.1's strict executable-path comparison in the old runtime.
-        old_common = self.runtime.scripts / "common.sh"
-        replace_once(old_common,
-            '[ -n "$start" ] && [ "$actual_executable" = "$executable (deleted)" ] || return 1',
-            'return 1')
-        assert self.run("inotify-stop").returncode != 0
-        code = '''
-          . "$KST_NEW_COMMON"
-          . "$KST_NEW_ACTIVATION"
-          kst_runtime() { "$KST_SHELL" "$1/tailscale/scripts/tailscale-service" "$2" 9>&9; }
-          with_control_lock kst_stop_generation "$BUNDLE_DIR"
-        '''
-        env = dict(self.runtime.env,
-                   KST_NEW_COMMON=str(ROOT / "tailscale/scripts/common.sh"),
-                   KST_NEW_ACTIVATION=str(ROOT / "scripts/activate-runtime.sh"))
-        result = subprocess.run(["sh", "-c", code], env=env, capture_output=True, text=True, timeout=15)
-        assert result.returncode == 0, result.stdout + result.stderr
-        for name in ["inotifyd", "tailscaled", "tailscaled-parent", "web", "web-parent"]:
-            assert not (self.state / "run" / f"{name}.pid").exists(), name

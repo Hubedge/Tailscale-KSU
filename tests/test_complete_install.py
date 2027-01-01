@@ -28,6 +28,9 @@ fixture_command() {
       touch "$RUN_DIR/fake-running"
       ;;
     stop|disable)
+      for flag in disable remove; do
+        if [ -f "$MODDIR/$flag" ]; then echo "stop-with-$flag" >> "$TRACE"; fi
+      done
       printf '0\n' > "$RUN_DIR/wanted"
       remember_module_state
       rm -f "$RUN_DIR/fake-running"
@@ -326,6 +329,9 @@ touch "$KST_ACTIVE_DIR/update"
         assert (active / "disable").is_file() == (intent in ("disable", "late-disable"))
         assert (active / "remove").is_file() == (intent == "remove")
         if intent in ("disable", "remove"):
+            # Clearing the flag while the old switch listener is still running
+            # can queue an old controller that rewrites the new module.prop.
+            assert f"stop-with-{intent}" in trace.read_text().splitlines()
             assert (active / intent).read_text() == "original"
         if intent == "late-disable":
             assert (active / "disable").read_text() == "later"

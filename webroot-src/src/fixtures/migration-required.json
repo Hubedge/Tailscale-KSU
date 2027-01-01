@@ -1,5 +1,6 @@
 {
   "schemaVersion": 2,
+  "webListen": "127.0.0.1:8088",
   "enabled": true,
   "mode": "native",
   "lifecycle": "migration-required",

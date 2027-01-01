@@ -1,23 +1,20 @@
 import { exec } from "kernelsu";
 
-const MODULE_ACTIONS = [
-  "status-json",
-  "enable",
-  "disable",
-  "restart",
-  "logs",
-  "web-restart",
-  "diagnostics",
-  "migration-status",
-  "migrate-legacy",
-  "apply-staged",
-  "engine-status",
-  "engine-check",
-  "engine-prepare",
-  "engine-apply",
-] as const;
+const TIMEOUT_SECONDS = {
+  "status-json": 40,
+  enable: 90,
+  disable: 90,
+  restart: 90,
+  logs: 40,
+  "web-restart": 90,
+  "migrate-legacy": 90,
+  "engine-status": 90,
+  "engine-check": 90,
+  "engine-prepare": 180,
+  "engine-apply": 90,
+} as const;
 
-export type ModuleAction = typeof MODULE_ACTIONS[number];
+export type ModuleAction = keyof typeof TIMEOUT_SECONDS;
 
 export interface CommandResult {
   stdout: string;
@@ -26,35 +23,23 @@ export interface CommandResult {
 }
 
 const SERVICE = "/data/adb/modules/tailscale-ksu/control.sh";
-const ACTIONS: ReadonlySet<string> = new Set(MODULE_ACTIONS);
 
-function deadlineFor(action: ModuleAction, remainingMs?: number): number {
-  if (!ACTIONS.has(action)) {
-    throw new Error("Unsupported action");
-  }
-  const maximum = action === 'engine-prepare' ? 180_000 : ["status-json", "logs", "diagnostics", "migration-status"].includes(action) ? 40_000 : 90_000;
-  if (remainingMs !== undefined && (!Number.isFinite(remainingMs) || remainingMs < 2_000)) {
-    throw new Error("操作超时，请刷新状态确认结果");
-  }
-  return Math.min(remainingMs ?? maximum, maximum);
-}
-
-export function commandFor(action: ModuleAction, remainingMs?: number): string {
-  const deadline = deadlineFor(action, remainingMs);
+export function commandFor(action: ModuleAction): string {
+  if (typeof action !== "string" || !Object.hasOwn(TIMEOUT_SECONDS, action)) throw new Error("Unsupported action");
   // Leave time for the native callback after terminating a stalled shell command.
-  const cushion = deadline >= 10_000 ? 5_000 : 1_000;
-  const seconds = Math.max(1, Math.floor((deadline - cushion) / 1_000));
+  const seconds = TIMEOUT_SECONDS[action] - 5;
   return `/data/adb/ksu/bin/busybox timeout -s KILL ${seconds} sh ${SERVICE} ${action}`;
 }
 
-export async function runAction(action: ModuleAction, remainingMs?: number): Promise<CommandResult> {
-  const deadline = deadlineFor(action, remainingMs);
+export async function runAction(action: ModuleAction): Promise<CommandResult> {
+  const command = commandFor(action);
+  const seconds = TIMEOUT_SECONDS[action];
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const expired = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`操作超时 (${deadline / 1_000}s)，请刷新状态确认结果`)), deadline);
+      timer = setTimeout(() => reject(new Error(`操作超时 (${seconds}s)，请刷新状态确认结果`)), seconds * 1_000);
     });
-    const result = await Promise.race([exec(commandFor(action, remainingMs)), expired]);
+    const result = await Promise.race([exec(command), expired]);
     return {
       stdout: String(result.stdout ?? ""),
       stderr: String(result.stderr ?? ""),

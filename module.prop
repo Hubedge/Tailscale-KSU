@@ -1,7 +1,7 @@
 id=tailscale-ksu
 name=Tailscale for KSU
-version=2.1.2
-versionCode=20100002
+version=2.1.3
+versionCode=20100003
 author=Hubedge; based on WayneShao, ryukora, and ANASFANANI
 description=Tailscale for rooted Android, designed for better battery life and reliability, with KernelSU WebUI and verified engine updates.
 updateJson=https://modules.kernelsu.org/api/v1/modules/tailscale-ksu/update.json

@@ -7,8 +7,6 @@ runtime_stop() {
   local failed=0
   printf '0\n' > "$RUN_DIR/wanted"
   remember_module_state "${1:-}"
-  # Upgrade cleanup for generations that still used the polling supervisor.
-  stop_owned "$SUPERVISOR_PID" "$SUPERVISOR_SCRIPT" || failed=1
   rm -f "$RUN_DIR/web-wanted"
   "$KST_SHELL" "$WEB_SCRIPT" stop 9>&9 || failed=1
   "$KST_SHELL" "$TUNNEL_SCRIPT" stop 9>&9 || failed=1
@@ -104,6 +102,7 @@ version_json() {
 status_json() {
   local enabled=true inotify=stopped daemon=stopped web=stopped lifecycle=stopped config_ok=1 failure peers_omitted=false
   local tailscale_status=null tailscale_prefs=null module_version engine_version warning health saved netfilter web_needed=false
+  local needs_migration=false
   DIAGNOSTICS=
   DATA_PLANE=stopped
   load_config || { config_ok=0; diagnostic config-invalid error "$CONFIG_ERROR"; }
@@ -121,11 +120,6 @@ status_json() {
     diagnostic daemon-ownership-unknown error 'Cannot confirm tailscaled ownership or exit'
   fi
   if [ "$daemon" = running ]; then
-    if ! owned_alive "$NOTIFY_PID" "$TAILSCALE_BIN" "--socket=$SOCKET_FILE" ||
-      ! owned_alive "$RUN_DIR/notify-log.pid" "$SCRIPT_DIR/notify-filter.awk" ||
-      ! owned_alive "$RUN_DIR/notify-parent.pid" "$PROCESS_SCRIPT" notify; then
-      diagnostic summary-unavailable warning 'Cannot verify summary notifications. Restart to restore automatic description updates'
-    fi
     tailscale_status=$(cli_json status status --json) || {
       if [ "$?" = 2 ] && tailscale_status=$(cli_json status status --json --peers=false); then
         peers_omitted=true
@@ -185,8 +179,13 @@ status_json() {
   fi
   module_disabled && enabled=false
   saved=$(sed -n '1p' "$RUN_DIR/lifecycle" 2>/dev/null)
+  # A disabled module still needs the explicit migration prompt before Enable.
+  if migration_required; then
+    needs_migration=true
+    diagnostic migration-required warning 'Legacy identity requires explicit migration'
+  fi
   if [ "$enabled" = false ]; then lifecycle=disabled
-  elif migration_required; then lifecycle=migration-required; diagnostic migration-required warning 'Legacy identity requires explicit migration'
+  elif [ "$needs_migration" = true ]; then lifecycle=migration-required
   elif [ "$config_ok" = 0 ] || [ ! -x "$TAILSCALED_BIN" ]; then lifecycle=failed
   elif [ "$daemon" = running ]; then
     lifecycle=running
@@ -210,7 +209,7 @@ status_json() {
   if [ -f "$RUN_DIR/activation-failure" ]; then diagnostic activation-failed error 'Runtime activation failed; inspect retained runtime versions'; fi
   if [ -d "$TS_DIR/engine-transaction" ]; then diagnostic engine-update-interrupted warning 'Engine update recovery is pending; start the service to restore the previous engine and saved identity'; fi
   if [ -f "$TS_DIR/migration-awaiting-enable" ]; then diagnostic migration-awaiting-enable info 'Migrated identity is preserved; explicit enable or start is required'; fi
-  for failure in tailscaled web tunnel notify; do
+  for failure in tailscaled web tunnel; do
     [ -f "$RUN_DIR/$failure-recovery-failure" ] || continue
     if [ "$(cat "$RUN_DIR/$failure-recovery-failure")" = exhausted ]; then
       diagnostic recovery-exhausted error "$failure recovery exhausted; explicit Restart required"

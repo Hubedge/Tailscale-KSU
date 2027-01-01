@@ -21,7 +21,6 @@ def source_entries() -> dict[str, bytes]:
         "scripts/install-runtime.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/activate-runtime.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/migrate-legacy.sh": b"#!/system/bin/sh\nexit 0\n",
-        "scripts/status-summary.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/hot-finalize.sh": b"#!/system/bin/sh\nexit 0\n",
         "scripts/service-entry.sh": b"#!/system/bin/sh\n# Tailscale for KSU owned general boot script.\nexit 0\n",
         "customize.sh": b"#!/system/bin/sh\nexit 0\n",
@@ -55,6 +54,14 @@ def make_source(root: Path) -> None:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+
+
+def write_bundle_manifest(root: Path) -> None:
+    manifest = root / "bundle.sha256"
+    manifest.write_text("".join(
+        f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.relative_to(root).as_posix()}\n"
+        for file in sorted(root.rglob("*")) if file.is_file() and file != manifest
+    ))
 
 
 def prepare_dependencies(source: Path, cache: bool = True) -> dict[str, bytes]:

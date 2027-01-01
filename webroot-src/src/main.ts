@@ -5,18 +5,15 @@ import {
   createIcons,
   ExternalLink,
   Import,
-  ListChecks,
-  PackageCheck,
   Power,
   PowerOff,
   RefreshCw,
   RotateCw,
   ScrollText,
-  Stethoscope,
 } from "lucide";
 import { toast } from "kernelsu";
 import { runAction, type ModuleAction } from "./api";
-import { canOpenPanel, parseRuntimeStatus, type RuntimeStatus } from "./model";
+import { canRequestPanel, parseRuntimeStatus, type RuntimeStatus } from "./model";
 import { renderDashboard, renderLogs, renderMessage, renderEngineUpdate } from "./render";
 import { parseEngineStatus } from './engine';
 import "./styles.css";
@@ -31,7 +28,7 @@ const idleDisabled = new WeakMap<HTMLButtonElement, boolean>();
 
 function drawIcons(): void {
   createIcons({
-    icons: { ArrowLeft, Circle, Copy, ExternalLink, Import, ListChecks, PackageCheck, Power, PowerOff, RefreshCw, RotateCw, ScrollText, Stethoscope },
+    icons: { ArrowLeft, Circle, Copy, ExternalLink, Import, Power, PowerOff, RefreshCw, RotateCw, ScrollText },
     attrs: { "stroke-width": 2, width: 18, height: 18 },
   });
 }
@@ -55,7 +52,7 @@ function errorMessage(error: unknown): string {
 }
 
 function announce(message: string, isError = false): void {
-  root.querySelector(".notice")?.remove();
+  root.querySelector(".notice[role]")?.remove();
   const notice = document.createElement("p");
   notice.className = "notice";
   notice.setAttribute("role", isError ? "alert" : "status");
@@ -63,8 +60,8 @@ function announce(message: string, isError = false): void {
   root.querySelector("header")?.after(notice);
 }
 
-async function execute(action: ModuleAction, remainingMs?: number): Promise<string> {
-  const result = await runAction(action, remainingMs);
+async function execute(action: ModuleAction): Promise<string> {
+  const result = await runAction(action);
   if (result.exitCode !== 0) {
     throw new Error(result.stderr.trim() || result.stdout.trim() || `命令失败 (${result.exitCode})`);
   }
@@ -77,43 +74,19 @@ function showDashboard(status: RuntimeStatus): void {
   drawIcons();
 }
 
-async function refreshStatus(): Promise<void> {
-  showDashboard(parseRuntimeStatus(await execute("status-json")));
-}
-
-async function showLogs(kind: "logs" | "diagnostics"): Promise<void> {
-  renderLogs(root, await execute(kind), kind);
-  drawIcons();
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
-
-async function readPanelStatus(remainingMs?: number): Promise<RuntimeStatus> {
-  const status = parseRuntimeStatus(await execute("status-json", remainingMs));
-  if (!canOpenPanel(status)) {
-    showDashboard(status);
-    throw new Error("无法确认本地面板可用，请检查服务状态和诊断");
-  }
-  return status;
-}
-
-async function waitForWeb(): Promise<RuntimeStatus> {
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline - 2_000) {
-    const status = await readPanelStatus(deadline - Date.now());
-    if (status.components.web === "running") return status;
-    await delay(Math.min(500, Math.max(0, deadline - Date.now())));
-  }
-  throw new Error("本地面板启动超时，请刷新状态确认结果");
+async function readStatus(): Promise<RuntimeStatus> {
+  return parseRuntimeStatus(await execute("status-json"));
 }
 
 async function openPanel(): Promise<void> {
-  let status = await readPanelStatus();
-  if (status.components.web === "stopped") {
+  let status = await readStatus();
+  if (canRequestPanel(status) && status.components.web === "stopped") {
     await execute("web-restart");
-    status = await waitForWeb();
+    status = await readStatus();
+  }
+  if (!canRequestPanel(status) || status.components.web !== "running") {
+    showDashboard(status);
+    throw new Error("无法确认本地面板可用，请检查服务状态和诊断");
   }
   window.location.href = status.panelURL;
 }
@@ -122,7 +95,6 @@ async function handleAction(action: string): Promise<void> {
   if (busy) return;
   if (action === 'engine-apply' && !window.confirm('应用已校验的 Tailscale 引擎？服务会短暂重启，登录与配置保留。')) return;
   if (action === "migrate-legacy" && !window.confirm("迁移旧模块身份？\n旧模块须已禁用或移除，且旧、新运行时均已停止；新身份必须不存在。旧文件将保留，迁移后等待单独启用。")) return;
-  if (action === "apply-staged" && !window.confirm("应用暂存运行时？\n当前运行时将停止并切换至已验证的暂存版本。此操作更新运行时，不更新当前管理器中的 WebUI，也不重启设备。")) return;
   setBusy(true);
   announce("处理中");
   try {
@@ -141,27 +113,13 @@ async function handleAction(action: string): Promise<void> {
       }
       case "refresh":
       case "back":
-        await refreshStatus();
+        showDashboard(await readStatus());
         break;
       case "logs":
       case "refresh-logs":
-        await showLogs("logs");
+        renderLogs(root, await execute("logs"));
+        drawIcons();
         break;
-      case "diagnostics":
-      case "refresh-diagnostics":
-        await showLogs("diagnostics");
-        break;
-      case "migration-status": {
-        const labels: Record<string, string> = {
-          "migration-incomplete": "迁移未完成", "awaiting-enable": "已迁移，待启用",
-          "destination-exists": "新模块身份已存在", "migration-required": "待迁移",
-          "no-legacy-identity": "未发现旧身份",
-        };
-        const data: unknown = JSON.parse(await execute("migration-status"));
-        if (!data || typeof data !== "object" || !("state" in data) || typeof data.state !== "string" || !Object.hasOwn(labels, data.state)) throw new Error("Invalid migration status");
-        announce(labels[data.state]!);
-        break;
-      }
       case "copy-ip":
         if (currentStatus?.ipv4) {
           await navigator.clipboard.writeText(currentStatus.ipv4);
@@ -176,9 +134,8 @@ async function handleAction(action: string): Promise<void> {
       case "disable":
       case "restart":
       case "migrate-legacy":
-      case "apply-staged":
         await execute(action);
-        await refreshStatus();
+        showDashboard(await readStatus());
         break;
     }
   } catch (error) {

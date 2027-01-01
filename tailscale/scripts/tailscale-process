@@ -30,7 +30,7 @@ authorized() {
     owned_alive "$RUN_DIR/$name-parent.pid" "$PROCESS_SCRIPT" "$name" &&
     [ "$(cat "$RUN_DIR/$name-committed" 2>/dev/null)" = "$$" ] &&
     [ "$(cat "$RUN_DIR/wanted" 2>/dev/null)" = 1 ] && ! module_disabled || return 1
-  case "$name" in web) web_requested ;; notify) daemon_running ;; *) return 0 ;; esac
+  [ "$name" != web ] || web_requested
 }
 lock_recovery() {
   exec 9>"$RUN_DIR/control.lock" || return 1
@@ -74,10 +74,6 @@ launch_child() {
   child=
   return 1
 }
-summary() {
-  [ ! -f "$BUNDLE_DIR/scripts/status-summary.sh" ] ||
-    bounded 5 sh "$BUNDLE_DIR/scripts/status-summary.sh" >/dev/null 2>&1 || true
-}
 ready() {
   local deadline=$(($(date +%s) + KST_START_TIMEOUT))
   while [ "$(date +%s)" -lt "$deadline" ]; do
@@ -91,7 +87,6 @@ ready() {
           return 0
         fi ;;
       web) web_listener_ready && return 0 ;;
-      notify) daemon_running && return 0 ;;
       tunnel)
         if userspace_helper_ready && socket_ready; then
           add_userspace_route || return 1
@@ -127,7 +122,6 @@ while :; do
   if [ $((now - started)) -ge 300 ]; then failures=0; backoff=1; fi
   set_lifecycle degraded
   printf 'retrying\n' > "$RUN_DIR/$name-recovery-failure"
-  summary
   unlock_recovery
   while :; do
     if [ "$failures" -ge 5 ]; then
@@ -135,7 +129,6 @@ while :; do
       printf 'exhausted\n' > "$RUN_DIR/$name-recovery-failure"
       [ "$name" != tailscaled ] || set_lifecycle failed
       log ERROR "$name recovery exhausted after five attempts; explicit Restart required"
-      summary
       unlock_recovery
       exit 1
     fi
@@ -150,7 +143,6 @@ while :; do
     # Stop only the recorded executable, retaining ambiguous live records.
     stop_owned "$record" "$identity" "$required" || { unlock_recovery; continue; }
     if [ "$name" = tailscaled ]; then
-      "$KST_SHELL" "$NOTIFY_SCRIPT" stop 9>&9 || { unlock_recovery; continue; }
       "$KST_SHELL" "$WEB_SCRIPT" stop 9>&9 || { unlock_recovery; continue; }
       "$KST_SHELL" "$TUNNEL_SCRIPT" stop 9>&9 || { unlock_recovery; continue; }
       rm -f "$SOCKET_FILE"
@@ -167,7 +159,6 @@ while :; do
           log ERROR 'Android preparation process identity unresolved; recovery stopped'
           printf 'exhausted\n' > "$RUN_DIR/$name-recovery-failure"
           set_lifecycle failed
-          summary
           unlock_recovery
           exit 1
         fi
@@ -184,13 +175,11 @@ while :; do
     if [ "$name" = tunnel ]; then remove_userspace_route; fi
     if launch_child "$@" && ready; then
       if [ "$name" = tailscaled ]; then
-        "$KST_SHELL" "$NOTIFY_SCRIPT" start 9>&9 || log WARN 'Summary notification subscriber recovery failed'
         "$KST_SHELL" "$TUNNEL_SCRIPT" start 9>&9 || log WARN 'Userspace helper recovery failed'
         if web_requested; then "$KST_SHELL" "$WEB_SCRIPT" start 9>&9 || log WARN 'Official web panel recovery failed'; fi
       fi
       rm -f "$RUN_DIR/$name-recovery-failure"
       set_lifecycle running
-      summary
       unlock_recovery
       break
     fi
@@ -198,7 +187,6 @@ while :; do
       log ERROR "$name recovery cannot resolve a live process identity"
       printf 'exhausted\n' > "$RUN_DIR/$name-recovery-failure"
       [ "$name" != tailscaled ] || set_lifecycle failed
-      summary
       unlock_recovery
       exit 1
     fi

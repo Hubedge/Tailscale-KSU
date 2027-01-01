@@ -63,7 +63,6 @@ pre { max-height: 62vh; margin: 20px 0 0; overflow: auto; border: 1px solid #d5d
 @media (min-width: 560px) {
   #app { padding-inline: 28px; }
   .primary-actions > button:not(.icon-button) { flex: 0 0 160px; }
-  .secondary-actions { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (prefers-color-scheme: dark) {

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { exec, toast } from "kernelsu";
 import running from "./fixtures/running.json";
 import degraded from "./fixtures/degraded.json";
-import migration from "./fixtures/migration-required.json";
 import stopped from "./fixtures/stopped.json";
 
 vi.mock("kernelsu", () => ({ exec: vi.fn(), toast: vi.fn() }));
@@ -24,30 +23,14 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("dashboard actions", () => {
-  it('checks and prepares engines through fixed actions without applying automatically', async () => {
-    await boot();
-    vi.mocked(exec).mockResolvedValueOnce(result('{"current":"1.104.2","latest":"","staged":""}'));
-    button('engine-page').click();
-    await settled();
-    vi.mocked(exec).mockResolvedValueOnce(result('{"current":"1.104.2","latest":"1.106.0","staged":""}'));
-    button('engine-check').click();
-    await settled();
-    vi.mocked(exec).mockResolvedValueOnce(result('{"current":"1.104.2","latest":"1.106.0","staged":"1.106.0"}'));
-    button('engine-prepare').click();
-    await settled();
-    expect(button('engine-apply')).not.toBeNull();
-    expect(vi.mocked(exec).mock.calls.some(([command]) => command.endsWith(' engine-apply'))).toBe(false);
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
-    button('engine-apply').click();
-    await settled();
-    expect(vi.mocked(exec).mock.calls.some(([command]) => command.endsWith(' engine-apply'))).toBe(false);
-  });
   it("restores valid buttons after a failing command without losing the dashboard", async () => {
-    await boot();
-    vi.mocked(exec).mockResolvedValueOnce(result("restart failed", 1));
+    await boot(degraded);
+    vi.mocked(exec).mockResolvedValueOnce(result('<img src=x onerror="bad()"> restart failed', 1));
     button("restart").click();
     await settled();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("restart failed");
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.body.textContent).toContain("Android 重启");
     expect(button("restart")?.disabled).toBe(false);
     expect(button("refresh")?.disabled).toBe(false);
     expect(button("copy-ip")?.disabled).toBe(false);
@@ -73,42 +56,6 @@ describe("dashboard actions", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["migrate-legacy", migration], ["apply-staged", degraded],
-  ] as const)("cancels confirmation for %s without executing", async (action, data) => {
-    await boot(data);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    const previousCalls = vi.mocked(exec).mock.calls.length;
-    button(action).click();
-    await settled();
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(vi.mocked(exec).mock.calls).toHaveLength(previousCalls);
-    expect(button(action)?.disabled).toBe(false);
-  });
-
-  it("migrates only after confirmation and never starts the imported identity", async () => {
-    await boot(migration);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    const imported = { ...migration, lifecycle: "stopped", diagnostics: [{ code: "migration-awaiting-enable", severity: "info", message: "Explicit enable required" }] };
-    vi.mocked(exec).mockResolvedValueOnce(result("copied")).mockResolvedValueOnce(result(JSON.stringify(imported)));
-    button("migrate-legacy").click();
-    await settled();
-    expect(vi.mocked(exec).mock.calls.some(([command]) => command.endsWith(" migrate-legacy"))).toBe(true);
-    expect(vi.mocked(exec).mock.calls.some(([command]) => / (enable|restart|start)$/.test(command))).toBe(false);
-    expect(button("enable")?.disabled).toBe(false);
-  });
-
-  it("applies a staged runtime only after confirmation and refreshes actual state", async () => {
-    await boot(degraded);
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    vi.mocked(exec).mockResolvedValueOnce(result("applied")).mockResolvedValueOnce(result(JSON.stringify(running)));
-    button("apply-staged").click();
-    await settled();
-    expect(vi.mocked(exec).mock.calls.some(([command]) => command.endsWith(" apply-staged"))).toBe(true);
-    expect(button("apply-staged")).toBeNull();
-    expect(button("restart")?.disabled).toBe(false);
-  });
-
   it("shows logs as text and retains them when log refresh fails", async () => {
     await boot();
     vi.mocked(exec).mockResolvedValueOnce(result("<script>bad()</script>\nlog line"));
@@ -123,20 +70,6 @@ describe("dashboard actions", () => {
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("logs failed");
     expect(button("refresh-logs")?.disabled).toBe(false);
     expect(button("back")?.disabled).toBe(false);
-  });
-
-  it("renders diagnostic output and structured migration state", async () => {
-    await boot();
-    vi.mocked(exec).mockResolvedValueOnce(result("{\"schemaVersion\":2}\nredacted diagnostic log"));
-    button("diagnostics").click();
-    await settled();
-    expect(document.querySelector("pre")?.textContent).toContain("redacted diagnostic log");
-    button("back").click();
-    await settled();
-    vi.mocked(exec).mockResolvedValueOnce(result('{"state":"awaiting-enable"}'));
-    button("migration-status").click();
-    await settled();
-    expect(document.querySelector('[role="status"]')?.textContent).toContain("待启用");
   });
 
   it("shows malformed status as an error with a usable retry", async () => {
@@ -172,41 +105,47 @@ describe("dashboard actions", () => {
     expect(button("open-panel").disabled).toBe(true);
   });
 
-  it("honors a disable while waiting for the on-demand panel", async () => {
+  it.each([
+    ["stopped", degraded, false],
+    ["unknown", { ...running, components: { ...running.components, web: "unknown" } }, true],
+    ["disabled", { ...running, enabled: false, lifecycle: "disabled" }, true],
+    ["missing its address", { ...running, webListen: undefined }, false],
+  ] as const)("checks once and stays on the dashboard when the started panel is %s", async (_, status, disabled) => {
     await boot(degraded);
     vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
       .mockResolvedValueOnce(result("web started"))
-      .mockResolvedValueOnce(result(JSON.stringify({ ...running, enabled: false, lifecycle: "disabled" })));
+      .mockResolvedValueOnce(result(JSON.stringify(status)));
     button("open-panel").click();
     await settled();
-    expect(document.querySelector('[data-lifecycle="disabled"]')).not.toBeNull();
-    expect(button("open-panel").disabled).toBe(true);
+    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual([
+      "status-json", "status-json", "web-restart", "status-json",
+    ]);
+    expect(document.querySelector('[role="alert"]')).not.toBeNull();
+    expect(button("open-panel").disabled).toBe(disabled);
   });
 
-  it("bounds the complete wait for the panel even when status never returns", async () => {
+  it("reports a panel startup failure without navigating or restarting the daemon", async () => {
+    await boot(degraded);
+    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
+      .mockResolvedValueOnce(result("listener busy", 1));
+    button("open-panel").click();
+    await settled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("listener busy");
+    expect(vi.mocked(exec).mock.calls.map(([command]) => command.split(" ").at(-1))).toEqual([
+      "status-json", "status-json", "web-restart",
+    ]);
+    expect(button("open-panel").disabled).toBe(false);
+  });
+
+  it("bounds the post-start status check when the callback never returns", async () => {
     await boot(degraded);
     vi.useFakeTimers();
     vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
       .mockResolvedValueOnce(result("web started")).mockReturnValueOnce(new Promise(() => {}));
     button("open-panel").click();
-    await vi.advanceTimersByTimeAsync(20_000);
+    await vi.advanceTimersByTimeAsync(40_000);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("超时");
     expect(button("open-panel")?.disabled).toBe(false);
-    expect(vi.mocked(exec).mock.calls.filter(([command]) => command.endsWith(" status-json"))).toHaveLength(3);
-  });
-
-  it("stops polling after the panel budget expires without restarting the VPN", async () => {
-    await boot(degraded);
-    vi.useFakeTimers();
-    vi.mocked(exec).mockResolvedValueOnce(result(JSON.stringify(degraded)))
-      .mockResolvedValueOnce(result("web started")).mockResolvedValue(result(JSON.stringify(degraded)));
-    button("open-panel").click();
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(document.querySelector('[role="alert"]')?.textContent).toContain("超时");
-    const calls = vi.mocked(exec).mock.calls.length;
-    await vi.advanceTimersByTimeAsync(90_000);
-    expect(vi.mocked(exec).mock.calls).toHaveLength(calls);
-    expect(vi.mocked(exec).mock.calls.some(([command]) => command.endsWith(" restart"))).toBe(false);
-    expect(button("open-panel")?.disabled).toBe(false);
+    expect(vi.mocked(exec).mock.calls).toHaveLength(4);
   });
 });

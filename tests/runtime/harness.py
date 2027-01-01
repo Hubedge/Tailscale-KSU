@@ -6,6 +6,8 @@ import socket
 import subprocess
 from pathlib import Path
 
+from tests.support import replace_once
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -23,8 +25,9 @@ class RuntimeHarness:
             if file.is_file():
                 file.write_bytes(file.read_bytes().replace(b'#!/system/bin/sh', b'#!/bin/sh'))
                 file.chmod(0o755)
-        (self.bundle / 'module.prop').write_text('version=2.0.0-beta.1\nversionCode=20000001\n')
-        (self.mod / 'module.prop').write_text('version=2.0.0-beta.1\n')
+        for directory in (self.bundle, self.mod):
+            (directory / 'module.prop').write_text(
+                'id=tailscale-ksu\nversion=2.1.0\nversionCode=20100000\ndescription=Test module\n')
         for name in ['tailscale', 'tailscaled', 'ip', 'nc', 'settings', 'getprop']:
             shutil.copy(ROOT / 'tests/runtime/fake_runtime.py', self.bin / name)
             (self.bin / name).chmod(0o755)
@@ -39,16 +42,25 @@ class RuntimeHarness:
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
-        # Lifecycle regressions exercise supervision of an opted-in panel.
-        # Dedicated tests exercise the on-demand defaults.
-        self.config = (ROOT / 'tailscale/config/module.conf').read_text().replace('127.0.0.1:8088', f'127.0.0.1:{self.port}').replace('WEB_AUTOSTART=false', 'WEB_AUTOSTART=true').replace('RESTART_BACKOFF_MAX=60', 'RESTART_BACKOFF_MAX=4')
+        self.config = (
+            (ROOT / 'tailscale/config/module.conf').read_text()
+            .replace('127.0.0.1:8088', f'127.0.0.1:{self.port}')
+            .replace('RESTART_BACKOFF_MAX=60', 'RESTART_BACKOFF_MAX=4')
+        )
         self.set_config(self.config)
         self.write_status()
         (self.root / 'prefs.json').write_text(json.dumps({'Hostname': '', 'CorpDNS': False, 'RouteAll': False, 'Persist': {'PrivateNodeKey': 'PRIVATE_SENTINEL'}}))
         (self.root / 'link').touch()
         (self.root / 'addresses').write_text('7: tailscale0 inet 100.100.1.1/32 scope global tailscale0\n')
         (self.root / 'routes').write_text('100.100.1.2 dev tailscale0 table 52 src 100.100.1.1\n')
-        self.env = dict(os.environ, BUNDLE_DIR=str(self.bundle), TS_DIR=str(self.state), MODDIR=str(self.mod), FIXTURE_ROOT=str(self.root), PATH=str(self.bin) + ':' + os.environ['PATH'], KST_SHELL='/bin/sh', KST_CLI_TIMEOUT='1', KST_START_TIMEOUT='3', KST_STOP_TIMEOUT='1', KST_LOCK_TIMEOUT='2', KST_STAGED_DIR=str(self.root / 'staged'))
+        # Keep the real CLI budget. With a one-second budget, two consecutive
+        # whole-second clock reads can exhaust it before the first route query.
+        self.env = dict(
+            os.environ, BUNDLE_DIR=str(self.bundle), TS_DIR=str(self.state), MODDIR=str(self.mod),
+            FIXTURE_ROOT=str(self.root), PATH=str(self.bin) + ':' + os.environ['PATH'],
+            KST_SHELL='/bin/sh', KST_START_TIMEOUT='3', KST_STOP_TIMEOUT='1', KST_LOCK_TIMEOUT='2',
+            KST_STAGED_DIR=str(self.root / 'staged'),
+        )
         self.scripts = self.bundle / 'tailscale/scripts'
         self.service = self.scripts / 'tailscale-service'
         # Use the same controller path that inotifyd invokes on Android.
@@ -97,7 +109,12 @@ class RuntimeHarness:
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
-    def start(self):
+    def enable_web_autostart(self):
+        replace_once(self.state / 'config/module.conf', 'WEB_AUTOSTART=false', 'WEB_AUTOSTART=true')
+
+    def start(self, *, web_autostart=False):
+        if web_autostart:
+            self.enable_web_autostart()
         result = self.run_command('start')
         assert result.returncode == 0, result.stdout + result.stderr
 

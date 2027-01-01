@@ -1,4 +1,3 @@
-import hashlib
 import os
 import shutil
 import socket
@@ -9,8 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.support import replace_once
-from tests.support.package import build, make_source
+from tests.support.package import build, make_source, write_bundle_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,7 +33,7 @@ class TestInstallLifecycle:
         path.mkdir(parents=True, exist_ok=True)
         for name in ("control.sh", "tailscale.sh", "scripts/bundle-lib.sh", "scripts/activate-runtime.sh",
                      "scripts/migrate-legacy.sh", "scripts/runtime-control.sh",
-                     "scripts/status-summary.sh", "scripts/hot-finalize.sh",
+                     "scripts/hot-finalize.sh",
                      "tailscale/scripts/common.sh", "tailscale/scripts/json.awk", "tailscale/scripts/engine-lib.sh",
                      "tailscale/scripts/engine-update.sh"):
             target = path / name
@@ -58,13 +56,12 @@ class TestInstallLifecycle:
         for file in path.rglob("*"):
             if file.is_file():
                 file.chmod(0o755 if file.suffix == ".sh" or "scripts" in file.parts or "bin" in file.parts else 0o644)
-        self.manifest(path)
+        write_bundle_manifest(path)
 
-    def manifest(self, path):
-        files = sorted(file for file in path.rglob("*") if file.is_file() and file.name != "bundle.sha256")
-        (path / "bundle.sha256").write_text("".join(
-            f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.relative_to(path).as_posix()}\n"
-            for file in files))
+    def manager_update(self, code=20000002, **options):
+        shutil.rmtree(self.module)
+        self.make_bundle(self.module, code, **options)
+        (self.module / "update").touch()
 
     def run_control(self, action, ok=True, entry=None):
         result = subprocess.run(["sh", str((entry or self.module) / "control.sh"), action], env=self.env,
@@ -75,7 +72,7 @@ class TestInstallLifecycle:
             assert result.returncode != 0, result.stderr + result.stdout
         return result
 
-    def test_explicit_stop_cancels_interrupted_engine_restart_before_staged_apply(self):
+    def test_explicit_stop_cancels_restart_during_engine_recovery(self):
         self.run_control('boot')
         journal = self.state / 'engine-transaction'
         journal.mkdir()
@@ -84,27 +81,13 @@ class TestInstallLifecycle:
         self.run_control('stop')
         assert (journal / 'no-restart').is_file()
         self.trace.write_text('')
-        self.make_bundle(self.staged, 20000002)
-        self.run_control('apply-staged')
+        self.run_control('engine-recover')
         assert ':start' not in self.trace.read_text()
         assert not journal.exists()
         assert not (self.state / 'run/fake-running').exists()
 
     def active(self):
         return (self.state / "current").resolve()
-
-    def test_read_only_actions_do_not_refresh_module_description(self):
-        (self.module / 'scripts/status-summary.sh').write_text(
-            '#!/bin/sh\necho summary >> "$TS_DIR/summaries"\n')
-        self.manifest(self.module)
-        self.run_control('boot')
-        summaries = self.state / 'summaries'
-        summaries.unlink()
-        for action in ['status-json', 'logs', 'diagnostics', 'engine-status']:
-            self.run_control(action)
-        assert not summaries.exists()
-        self.run_control('stop')
-        assert summaries.exists()
 
     def legacy_identity(self):
         self.legacy.mkdir()
@@ -119,13 +102,15 @@ class TestInstallLifecycle:
         assert (self.active() / "control.sh").is_file()
         assert self.state.stat().st_mode & 0o777 == 0o700
 
-    def test_boot_from_installed_active_view_uses_verified_current(self):
+    def test_boot_and_status_from_installed_active_view_use_selected_controller(self):
         self.run_control("boot")
         before = self.active()
         (self.module / "bundle.sha256").unlink()
         for directory in ("scripts", "tailscale", "bin"):
             shutil.rmtree(self.module / directory)
         self.run_control("boot")
+        self.run_control("status-json")
+        assert self.trace.read_text().endswith("20000001:status-json\n")
         assert before == self.active()
 
     def test_first_install_staged_entry_works_with_manager_placeholder(self):
@@ -160,45 +145,40 @@ class TestInstallLifecycle:
         self.run_control("boot")
         assert not self.trace.exists()
 
-    def test_hot_apply_preserves_enabled_intent_and_manager_cannot_downgrade(self):
+    def test_manager_upgrade_selects_new_generation_and_older_manager_cannot_downgrade(self):
         self.run_control("boot")
         before = self.active()
-        self.make_bundle(self.staged, 20000002)
-        self.run_control("apply-staged")
+        self.manager_update(engine="1.102.10")
+        self.run_control("boot")
         after = self.active()
         assert before != after
         assert before == (self.state / "previous").resolve()
+        assert "versionCode=20000002" in (after / "module.prop").read_text()
+        assert (after / "engine-version").read_text() == "1.102.10\n"
+        assert self.trace.read_text().endswith("20000002:start\n")
+        self.manager_update(20000001)
+        self.trace.write_text("")
         self.run_control("boot")
         assert after == self.active()
-        assert "20000002:start" in self.trace.read_text()
-
-    def test_normal_manager_upgrade_selects_new_generation(self):
-        self.run_control("boot")
-        self.make_bundle(self.module, 20000002)
-        (self.module / "update").touch()
-        self.run_control("boot")
-        assert "versionCode=20000002" in (self.active() / "module.prop").read_text()
+        assert self.trace.read_text() == "20000002:start\n"
 
     def test_repeated_upgrades_prune_unreferenced_generations(self):
         self.run_control("boot")
         generations = [self.active()]
         for code in range(20000002, 20000005):
-            self.make_bundle(self.staged, code)
-            self.run_control("apply-staged")
+            self.manager_update(code)
+            self.run_control("boot")
             generations.append(self.active())
-        # The last command's caller can still be the third generation.
-        self.run_control("boot")
         assert set((self.state / "releases").iterdir()) == set(generations[-2:])
         assert (self.state / "previous").resolve() == generations[-2]
         assert (self.state / "run/fake-running").exists()
 
     def test_cleanup_failure_does_not_fail_successful_activation(self):
         self.run_control("boot")
-        (self.state / "previous").symlink_to(self.state / "missing")
-        self.make_bundle(self.staged, 20000002)
+        self.manager_update()
         # Activation replaces previous, so use an invalid engine-ready pointer.
         (self.state / "engine-ready").symlink_to(self.state / "missing-engine")
-        result = self.run_control("apply-staged")
+        result = self.run_control("boot")
         assert "Version cleanup failed" in result.stderr
         assert "versionCode=20000002" in (self.active() / "module.prop").read_text()
         assert (self.state / "run/fake-running").exists()
@@ -215,7 +195,7 @@ esac
 ''')
         for name in ("action.sh", "service.sh", "uninstall.sh"):
             (self.module / name).write_text("#!/bin/sh\nexit 0\n")
-        self.manifest(self.module)
+        write_bundle_manifest(self.module)
         self.run_control("boot")
         current = self.active()
         shutil.copytree(current, self.staged)
@@ -237,57 +217,29 @@ esac
         self.run_control("boot")
         before = self.active()
         (self.module / "engine-version").write_text("1.102.4\n")
-        self.manifest(self.module)
+        write_bundle_manifest(self.module)
         (self.module / "update").touch()
         self.run_control("boot", ok=False)
         assert before == self.active()
 
-    @pytest.mark.parametrize("engine", [
-        "1.100.0", "1.102.2", "invalid", "1.102", "1.100000.0", "1.102.3\ninvalid",
-    ])
+    @pytest.mark.parametrize("engine", ["1.102.2", "1.102.3\ninvalid"])
     def test_engine_downgrade_or_invalid_version_rejected_before_stop(self, engine):
         self.run_control("boot")
         before = self.trace.read_text()
         active = self.active()
-        self.make_bundle(self.staged, 20000002, engine=engine)
-        result = self.run_control("apply-staged", ok=False)
+        self.manager_update(engine=engine)
+        result = self.run_control("boot", ok=False)
         assert "engine-downgrade-or-invalid-version" in result.stderr
         assert before == self.trace.read_text()
         assert active == self.active()
 
-    @pytest.mark.parametrize("engine", ["v1.102.3", "1.102.10", "1.103.0", "2.0.0"])
-    def test_engine_version_upgrade_selects_candidate(self, engine):
-        self.run_control("boot")
-        self.make_bundle(self.staged, 20000002, engine=engine)
-        self.run_control("apply-staged")
-        assert (self.active() / "engine-version").read_text() == engine + "\n"
-
-    def test_hot_runtime_uses_selected_controller_not_manager_controller(self):
-        self.run_control("boot")
-        self.make_bundle(self.staged, 20000002)
-        implementation = self.staged / "scripts/runtime-control.sh"
-        replace_once(implementation, 'kst_dispatch() {',
-                     'kst_dispatch() {\n  printf "selected-controller\\n" >> "$TRACE"')
-        self.manifest(self.staged)
-        self.run_control("apply-staged")
-        self.run_control("status-json")
-        assert "selected-controller" in self.trace.read_text()
-
-    def test_failed_same_engine_activation_rolls_back(self):
-        self.run_control("boot")
-        before = self.active()
-        self.make_bundle(self.staged, 20000002, fail=True)
-        self.run_control("apply-staged", ok=False)
-        assert before == self.active()
-        assert (self.state / "run/activation-failure").exists()
-
     def test_failed_same_engine_manager_boot_rolls_back(self):
         self.run_control("boot")
         before = self.active()
-        self.make_bundle(self.module, 20000002, fail=True)
-        (self.module / "update").touch()
+        self.manager_update(fail=True)
         self.run_control("boot", ok=False)
         assert before == self.active()
+        assert (self.state / "run/fake-running").is_file()
         assert (self.state / "run/activation-failure").exists()
 
     def test_legacy_identity_blocks_automatic_start(self):

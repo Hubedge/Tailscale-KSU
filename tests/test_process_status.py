@@ -25,7 +25,7 @@ def test_unresolved_daemon_stays_unknown_after_failed_disable(runtime):
 
 @pytest.mark.parametrize("name", ["web", "inotifyd"])
 def test_unresolved_helper_ownership_degrades_running_runtime(runtime, name):
-    runtime.start()
+    runtime.start(web_autostart=name == "web")
     with mismatched_inode(runtime, name):
         status = runtime.status()
         assert status["components"][name] == "unknown"
@@ -36,6 +36,7 @@ def test_unresolved_helper_ownership_degrades_running_runtime(runtime, name):
 
 def test_web_status_does_not_follow_config_to_another_listener(runtime):
     runtime.start()
+    assert runtime.run_command("web-restart").returncode == 0
     with socket.socket() as other:
         other.bind(("127.0.0.1", 0))
         other.listen()
@@ -53,7 +54,6 @@ def test_web_start_requires_the_panel_to_own_the_listener(runtime):
     # The CLI is alive with the right argv, but has not bound the port.
     replace_once(runtime.bin / "tailscale", "        sock.bind((host, int(port)))",
                  "        sock.bind((host, 0))")
-    runtime.set_config(runtime.config.replace("WEB_AUTOSTART=true", "WEB_AUTOSTART=false"))
     runtime.start()
     with socket.socket() as other:
         other.bind(("127.0.0.1", runtime.port))

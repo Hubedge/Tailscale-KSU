@@ -1,4 +1,4 @@
-import { canOpenPanel, type ComponentState, type Lifecycle, type RuntimeStatus } from "./model";
+import { canRequestPanel, type ComponentState, type Lifecycle, type RuntimeStatus } from "./model";
 import type { EngineStatus } from './engine';
 
 const lifecycleLabels: Record<Lifecycle, string> = {
@@ -51,11 +51,8 @@ function addButton(parent: HTMLElement, action: string, label: string, title: st
     "refresh-logs": "refresh-cw",
     back: "arrow-left",
     "open-panel": "external-link",
-    diagnostics: "stethoscope",
-    "refresh-diagnostics": "refresh-cw",
-    "migration-status": "list-checks",
     "migrate-legacy": "import",
-    "apply-staged": "package-check",
+    "engine-page": "refresh-cw",
   };
   const button = document.createElement("button");
   button.type = "button";
@@ -66,7 +63,7 @@ function addButton(parent: HTMLElement, action: string, label: string, title: st
   icon.setAttribute("data-lucide", icons[action] ?? "circle");
   icon.setAttribute("aria-hidden", "true");
   button.append(icon);
-  const iconOnly = ["refresh", "copy-ip", "restart", "refresh-logs", "refresh-diagnostics"].includes(action);
+  const iconOnly = ["refresh", "copy-ip", "restart", "refresh-logs"].includes(action);
   if (iconOnly) button.className = "icon-button";
   appendText(button, "span", label, iconOnly ? "visually-hidden" : undefined);
   parent.append(button);
@@ -95,18 +92,9 @@ export function renderDashboard(root: HTMLElement, status: RuntimeStatus): void 
   addButton(actions, "restart", "重启服务", "重启 Tailscale 模块服务").disabled = !status.enabled || migrationRequired || awaitingEnable;
   root.append(actions);
 
-  const updateControls = document.createElement("section");
-  appendText(updateControls, "h2", "更新控制");
-  const updateFacts = document.createElement("dl");
-  addFact(updateFacts, "当前运行时", status.runtime.activeVersion ?? "未知");
-  addFact(updateFacts, "待应用版本", status.runtime.stagedVersion ?? "无");
-  updateControls.append(updateFacts);
-  addButton(updateControls, 'engine-page', 'Tailscale 引擎更新', '检查和更新官方 Tailscale 引擎');
   if (status.runtime.stagedVersion) {
-    appendText(updateControls, "p", "更新已暂存；模块文件将在 Android 重启后完成切换。", "notice");
-    addButton(updateControls, "apply-staged", "应用暂存更新", "应用暂存更新");
+    appendText(root, "p", "更新已暂存，模块文件将在 Android 重启后完成切换。", "notice");
   }
-  root.append(updateControls);
 
   if (migrationRequired || status.diagnostics.length > 0 || status.health.length > 0) {
     const warnings = document.createElement("section");
@@ -154,23 +142,22 @@ export function renderDashboard(root: HTMLElement, status: RuntimeStatus): void 
   root.append(health);
 
   const versions = document.createElement("section");
-  appendText(versions, "h2", "版本");
+  appendText(versions, "h2", "版本与更新");
   const versionFacts = document.createElement("dl");
-  addFact(versionFacts, "模块", status.moduleVersion);
+  if (status.moduleVersion !== status.runtime.activeVersion) addFact(versionFacts, "模块", status.moduleVersion);
+  addFact(versionFacts, "当前运行时", status.runtime.activeVersion ?? "未知");
   addFact(versionFacts, "Tailscale", status.tailscaleVersion);
-  addFact(versionFacts, "活动运行时", status.runtime.activeVersion ?? "未知");
   addFact(versionFacts, "待应用运行时", status.runtime.stagedVersion ?? "无");
   addFact(versionFacts, "上一运行时", status.runtime.previousVersion ?? "无");
   versions.append(versionFacts);
+  addButton(versions, "engine-page", "Tailscale 引擎更新", "检查和更新官方 Tailscale 引擎");
   root.append(versions);
 
   const secondary = document.createElement("nav");
   secondary.className = "secondary-actions";
   secondary.setAttribute("aria-label", "详情操作");
   addButton(secondary, "logs", "日志", "查看最近日志");
-  addButton(secondary, "diagnostics", "诊断记录", "查看诊断记录");
-  addButton(secondary, "migration-status", "迁移状态", "查看迁移状态");
-  addButton(secondary, "open-panel", "打开完整面板", "打开 Tailscale 完整面板").disabled = !canOpenPanel(status);
+  addButton(secondary, "open-panel", "打开完整面板", "打开 Tailscale 完整面板").disabled = !canRequestPanel(status);
   root.append(secondary);
 }
 
@@ -194,18 +181,18 @@ export function renderEngineUpdate(root: HTMLElement, status: EngineStatus): voi
   root.append(section);
 }
 
-export function renderLogs(root: HTMLElement, logs: string, kind: "logs" | "diagnostics" = "logs"): void {
+export function renderLogs(root: HTMLElement, logs: string): void {
   root.replaceChildren();
   const header = document.createElement("header");
   appendText(header, "p", "Tailscale for KSU", "eyebrow");
-  appendText(header, "h1", kind === "logs" ? "运行日志" : "诊断记录");
+  appendText(header, "h1", "运行日志");
   root.append(header);
   const pre = document.createElement("pre");
   pre.textContent = logs || "暂无日志";
   root.append(pre);
   const actions = document.createElement("nav");
   actions.className = "secondary-actions";
-  addButton(actions, kind === "logs" ? "refresh-logs" : "refresh-diagnostics", "刷新", "刷新记录");
+  addButton(actions, "refresh-logs", "刷新", "刷新记录");
   addButton(actions, "back", "返回", "返回状态页");
   root.append(actions);
 }

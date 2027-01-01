@@ -3,7 +3,7 @@ import running from "./fixtures/running.json";
 import degraded from "./fixtures/degraded.json";
 import migration from "./fixtures/migration-required.json";
 import { parseRuntimeStatus } from "./model";
-import { renderDashboard, renderLogs } from "./render";
+import { renderDashboard } from "./render";
 
 describe("renderDashboard", () => {
   it("renders status text without interpreting markup", () => {
@@ -50,15 +50,17 @@ describe("schema 2 dashboard", () => {
     expect(root.querySelector("[data-lifecycle=degraded]")?.textContent).toContain("降级");
     expect(root.querySelector('[data-state="unknown"]')?.textContent).toContain("未知");
     expect(root.textContent).toContain("DNS server is unreachable");
-    expect(root.textContent).toContain("2.0.0-beta.2");
-    expect(root.textContent).toContain("2.0.0-alpha.1");
-    expect(root.querySelector("[data-action=apply-staged]")).not.toBeNull();
-    expect(root.querySelector("[data-action=diagnostics]")).not.toBeNull();
+    const values = Array.from(root.querySelectorAll("dd"), (element) => element.textContent);
+    for (const version of Object.values(degraded.runtime)) {
+      expect(values.filter((value) => value === version)).toHaveLength(1);
+    }
+    expect(root.textContent).toContain("Android 重启");
   });
 
-  it("exposes explicit migration without offering to start a duplicate identity", () => {
+  it("offers migration before enable when the manager has disabled the module", () => {
     const root = document.createElement("div");
-    renderDashboard(root, parseRuntimeStatus(JSON.stringify(migration)));
+    const disabled = { ...migration, enabled: false, lifecycle: "disabled" };
+    renderDashboard(root, parseRuntimeStatus(JSON.stringify(disabled)));
     expect(root.querySelector("[data-action=migrate-legacy]")).not.toBeNull();
     expect(root.querySelector("[data-action=enable]")).toBeNull();
     expect(root.querySelector<HTMLButtonElement>("[data-action=restart]")?.disabled).toBe(true);
@@ -86,16 +88,5 @@ describe("schema 2 dashboard", () => {
     renderDashboard(root, parseRuntimeStatus(JSON.stringify(data)));
     expect(root.querySelector("img")).toBeNull();
     expect(root.textContent).toContain(markup);
-  });
-});
-
-describe("renderLogs", () => {
-  it("renders logs as text", () => {
-    const root = document.createElement("div");
-
-    renderLogs(root, "<script>bad()</script>");
-
-    expect(root.querySelector("script")).toBeNull();
-    expect(root.textContent).toContain("<script>bad()</script>");
   });
 });

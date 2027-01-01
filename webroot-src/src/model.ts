@@ -36,7 +36,7 @@ export interface RuntimeStatus {
   health: string[];
 }
 
-export function canOpenPanel(status: RuntimeStatus): boolean {
+export function canRequestPanel(status: RuntimeStatus): boolean {
   return status.enabled && (status.lifecycle === "running" || status.lifecycle === "degraded") &&
     status.components.daemon === "running" && status.components.web !== "unknown" &&
     !status.diagnostics.some(({ code }) => code === "migration-required" || code === "migration-awaiting-enable");
@@ -147,7 +147,7 @@ export function parseRuntimeStatus(input: string): RuntimeStatus {
       exitNode = exitNodeID || null;
     }
 
-    const webListen = raw.webListen ?? "127.0.0.1:8088";
+    const webListen = raw.webListen;
     if (typeof webListen !== "string" || !/^127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(webListen) || Number(webListen.split(":")[1]) > 65535) {
       throw new Error("Invalid runtime status");
     }

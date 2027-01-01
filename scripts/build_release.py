@@ -27,7 +27,6 @@ ROOT_FILES = (
     "scripts/install-runtime.sh",
     "scripts/activate-runtime.sh",
     "scripts/migrate-legacy.sh",
-    "scripts/status-summary.sh",
     "scripts/hot-finalize.sh",
     "scripts/service-entry.sh",
 )

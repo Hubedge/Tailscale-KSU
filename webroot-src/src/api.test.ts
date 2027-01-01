@@ -13,10 +13,7 @@ describe("commandFor", () => {
     "restart",
     "logs",
     "web-restart",
-    "diagnostics",
-    "migration-status",
     "migrate-legacy",
-    "apply-staged",
     "engine-status",
     "engine-check",
     "engine-prepare",
@@ -25,8 +22,8 @@ describe("commandFor", () => {
     expect(commandFor(action)).toMatch(new RegExp(`^/data/adb/ksu/bin/busybox timeout -s KILL \\d+ sh /data/adb/modules/tailscale-ksu/control.sh ${action}$`));
   });
 
-  it("rejects a raw shell action", () => {
-    expect(() => commandFor("status-json; id" as never)).toThrow("Unsupported action");
+  it.each(["status-json; id", "toString"])("rejects non-allowlisted action %s", (action) => {
+    expect(() => commandFor(action as never)).toThrow("Unsupported action");
   });
   it("reserves time for a contended runtime lock and startup", () => {
     expect(commandFor("restart")).toContain("KILL 85 ");
@@ -38,15 +35,6 @@ describe("commandFor", () => {
     vi.mocked(exec).mockReturnValue(new Promise(() => {}));
     const pending = expect(runAction("restart")).rejects.toThrow(/90/);
     await vi.advanceTimersByTimeAsync(90_000);
-    await pending;
-  });
-
-  it("bounds status by the remaining panel-wait budget", async () => {
-    vi.useFakeTimers();
-    vi.mocked(exec).mockReturnValue(new Promise(() => {}));
-    const pending = expect(runAction("status-json", 4_000)).rejects.toThrow(/超时/);
-    expect(vi.mocked(exec).mock.lastCall?.[0]).toContain("KILL 3 ");
-    await vi.advanceTimersByTimeAsync(4_000);
     await pending;
   });
 

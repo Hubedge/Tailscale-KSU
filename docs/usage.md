@@ -52,8 +52,10 @@ recovery permission. Explicit Restart resumes the service. If an owned process
 exits unexpectedly, recovery makes up to five attempts before requiring an
 explicit Restart.
 
-The dashboard reports lifecycle, owned processes, interface and applicable
-routes, upstream health warnings, preferences, and runtime versions separately.
+The KernelSU module list shows a static description. Open the dashboard for
+the current Tailscale IPv4 address, backend state, and panel availability. It
+also reports lifecycle, owned processes, interface and applicable routes,
+upstream health warnings, preferences, and runtime versions.
 Disabled reflects the manager setting. If a recorded process may still be alive
 but its ownership cannot be confirmed, its component shows unknown. Check the
 diagnostic before assuming shutdown completed.
@@ -70,31 +72,16 @@ Userspace health requires a running backend, the owned tunnel helper, its
 interface and SOCKS listener, and the recorded route to `100.64.0.0/10`.
 Local health checks cannot establish end-to-end peer connectivity.
 
-The manager description refreshes on lifecycle actions and Tailscale backend or
-local-node changes, including login and address assignment. A notification
-subscriber waits between events; no periodic summary probe runs. Its processes
-stop with the daemon, and its CLI uses bounded recovery after unexpected exits.
-The timestamp changes only when the displayed description changes.
+Use the dashboard for warnings and recent logs. For full diagnostics, run
+the controller from a root shell.
 
-The address field shows the current IPv4 address when the upstream backend is
-running, or a condition such as `login required`, `device approval required`,
-`Tailscale starting`, `Tailscale stopped`, or `no IPv4 address`. `status unavailable`
-means the bounded status query failed, timed out, or returned an invalid reply;
-`engine unavailable` and `CLI unavailable` identify selection or executable
-problems. These conditions are separate from service lifecycle. `UI ready` in
-this description indicates the local daemon socket exists; the dashboard reports
-the official web panel separately. If notification processes are unavailable,
-the dashboard reports a warning and an explicit Restart restores the subscriber.
-
-The controller is available at:
-
-```text
-/data/adb/modules/tailscale-ksu/control.sh
+```sh
+/data/adb/modules/tailscale-ksu/control.sh diagnostics
 ```
 
 Supported actions include `start`, `stop`, `restart`, `enable`, `disable`,
 `toggle`, `status`, `status-json`, `logs`, `web-restart`, `web-stop`,
-`diagnostics`, `migration-status`, `migrate-legacy`, and `apply-staged`.
+`diagnostics`, `migration-status`, and `migrate-legacy`.
 Diagnostics may contain device or network names.
 
 ## Tailscale commands
@@ -165,10 +152,6 @@ completes. Cleanup failures are reported without failing an otherwise successful
 operation and are retried at the next opportunity. Temporary staging directories
 are outside this cleanup policy.
 
-The first upgrade from a runtime without version leases defers pruning until
-the next boot. This protects commands still running the older runtime; cleanup
-resumes after reboot without changing service enablement or login state.
-
 Uninstall stops owned processes but preserves this module's data. If shutdown
 fails, the uninstall script reports failure and retains its boot hook. Resolve
 the reported problem and retry uninstall. To discard a login, first confirm
@@ -178,7 +161,12 @@ is never purged by Tailscale for KSU.
 
 ## Module updates
 
-When the service is set to run, the updater checks the backend before stopping
+Install module ZIPs through KernelSU Manager. Installation verifies and
+activates the runtime automatically. If the dashboard still shows an update
+pending reboot, reboot to let the manager finish applying it. The dashboard's
+engine update action changes only the Tailscale engine.
+
+When the service is set to run, the engine updater checks the backend before stopping
 it. If the backend is starting or unavailable, retry once it settles. If the
 backend was `Running` and fails to regain that state, the controller restores
 the previous engine and saved identity. Re-enabling after an interrupted

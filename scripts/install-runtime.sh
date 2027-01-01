@@ -26,7 +26,6 @@ kst_install_complete() (
   committed=0
   activated=
   was_wanted=0
-  cleared_flags=
 
   # Called only from the EXIT trap.
   # A file still in the prepared directory never replaced its destination.
@@ -61,9 +60,9 @@ kst_install_complete() (
   cleanup_install() {
     if [ "$committed" = 0 ]; then
       # Never overwrite a new manager decision with a saved marker.
-      for flag in $cleared_flags; do
-        if [ ! -e "$MODDIR/$flag" ] && [ ! -L "$MODDIR/$flag" ]; then
-          ln "$prepared/$flag" "$MODDIR/$flag" || kst_error "restore-$flag-failed"
+      for flag in disable remove; do
+        if [ -f "$saved/$flag" ] && [ ! -e "$MODDIR/$flag" ] && [ ! -L "$MODDIR/$flag" ]; then
+          ln "$saved/$flag" "$MODDIR/$flag" || kst_error "restore-$flag-failed"
         fi
       done
       # Undo a successful start if a reinstall failed or a later switch
@@ -146,14 +145,7 @@ kst_install_complete() (
   mv "$prepared/webroot" "$MODDIR/webroot" || exit 1
   mv -f "$prepared/service-entry.sh" "$hook" || exit 1
 
-  for flag in disable remove; do
-    if [ "$prepared/$flag" -ef "$MODDIR/$flag" ]; then
-      cleared_flags="$cleared_flags $flag"
-      rm "$MODDIR/$flag" || exit 1
-    fi
-  done
-  module_disabled && exit 1
-  kst_switch_generation "$existing" "$selected" "$wanted" "$was_wanted" || exit 1
+  kst_switch_generation "$existing" "$selected" "$wanted" "$was_wanted" "$prepared" || exit 1
   activated=$selected
   if [ "$wanted" = 1 ]; then
     if [ "$selected" = "$existing" ]; then kst_runtime "$selected" start || exit 1; fi

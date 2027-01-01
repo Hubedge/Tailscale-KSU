@@ -33,9 +33,6 @@ class TestVersionCleanup:
         (path / "bin").mkdir(parents=True)
         (path / "bin/tailscale").write_text("payload")
         (path / "engine-version").write_text("1.106.0\n")
-        if root == "releases":
-            (path / "tailscale/scripts").mkdir(parents=True)
-            (path / "tailscale/scripts/common.sh").write_text("runtime_leases() {\n  :\n}\n")
         return path
 
     def pointer(self, name, target):
@@ -154,84 +151,6 @@ class TestVersionCleanup:
         assert not any((path / "engine-version").exists() for path in self.releases + self.engines)
         self.cleanup()
         assert not any(path.exists() for path in self.releases + self.engines)
-
-    @pytest.mark.parametrize("reference", ["bundle", "engine", "cwd"])
-    def test_pre_lease_readers_are_retained_until_exit(self, reference):
-        caller = self.releases[-1]
-        shutil.copytree(self.bundle, caller, dirs_exist_ok=True)
-        # Retain the old selection preamble without leases. Keep this fixture
-        # self-contained so shallow CI checkouts need no historical Git object.
-        (caller / "tailscale/scripts/common.sh").write_text(
-            '. "$BUNDLE_DIR/tailscale/scripts/engine-lib.sh"\n'
-            'engine_select || exit 1\n')
-        self.pointer("engine-current", self.engines[0])
-        protected = self.engines[0] if reference == "engine" else caller
-        env = dict(self.env, BUNDLE_DIR=str(caller))
-        if reference == "cwd":
-            command = ["sh", "-c", 'echo ready; read -r finished; cat engine-version']
-            env = self.env
-        else:
-            command = ["sh", "-c", '''
-              . "$BUNDLE_DIR/tailscale/scripts/common.sh"
-              echo ready
-              read -r finished
-              cat "$ENGINE_DIR/engine-version"
-            ''' if reference == "engine" else '''
-              . "$BUNDLE_DIR/tailscale/scripts/common.sh"
-              echo ready
-              read -r finished
-              cat "$BUNDLE_DIR/engine-version"
-            ''']
-        process = subprocess.Popen(command, cwd=caller if reference == "cwd" else ROOT,
-                                   env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                   stderr=subprocess.PIPE, text=True)
-        try:
-            assert process.stdout.readline() == "ready\n"
-            (self.state / "engine-current").unlink()
-            result = self.cleanup()
-            assert result.stderr == ""
-            assert protected.exists()
-            assert all(path.exists() for path in self.releases + self.engines)
-        finally:
-            stdout, stderr = process.communicate("done\n", timeout=5)
-        assert process.returncode == 0, stderr
-        assert stdout.strip() in ("1.104.2", "1.106.0")
-        marker = self.state / "run/version-cleanup-adoption-boot"
-        boot = Path("/proc/sys/kernel/random/boot_id").read_text()
-        assert marker.read_text() == boot
-        self.cleanup()
-        assert marker.read_text() == boot
-        assert protected.exists()
-        # Model a subsequent boot only after the pre-lease reader has exited.
-        marker.write_text("00000000-0000-0000-0000-000000000000\n")
-        self.cleanup()
-        assert not protected.exists()
-        assert marker.read_text() == "00000000-0000-0000-0000-000000000000\n"
-
-    @pytest.mark.parametrize("failure", ["write", "publish", "invalid-marker", "symlink-marker", "boot-id"])
-    def test_adoption_metadata_failure_preserves_all_versions(self, failure):
-        (self.releases[0] / "tailscale/scripts/common.sh").write_text("# pre-lease runtime\n")
-        marker = self.state / "run/version-cleanup-adoption-boot"
-        setup = ""
-        if failure == "write":
-            setup = 'mktemp() { return 1; }'
-        elif failure == "publish":
-            setup = 'mv() { return 1; }'
-        elif failure == "invalid-marker":
-            marker.write_text("invalid")
-        elif failure == "symlink-marker":
-            marker.symlink_to(self.bundle / "engine-version")
-        else:
-            setup = 'cat() { case "$1" in /proc/sys/kernel/random/boot_id) return 1 ;; *) command cat "$@" ;; esac; }'
-        result = self.cleanup(setup)
-        assert "Version cleanup failed" in result.stderr
-        assert all(path.exists() for path in self.releases + self.engines)
-        if failure in ("write", "publish", "boot-id"):
-            assert not marker.exists()
-            assert not list((self.state / "run").glob(".cleanup-adoption.*"))
-            assert self.cleanup().stderr == ""
-            assert marker.read_text() == Path("/proc/sys/kernel/random/boot_id").read_text()
-            assert all(path.exists() for path in self.releases + self.engines)
 
     def test_cleanup_waits_for_selection_under_the_control_lock(self):
         selector = subprocess.Popen(

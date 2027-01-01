@@ -56,7 +56,8 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert result.returncode != 0
 
     def test_stop_and_disable_work_with_invalid_configuration(self):
-        self.start()
+        self.start(web_autostart=True)
+        assert self.status()['components']['web'] == 'running'
         self.set_config('MODE=invalid\n')
         stopped = self.run_command('stop')
         assert stopped.returncode == 0, stopped.stdout + stopped.stderr
@@ -66,23 +67,7 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert status['schemaVersion'] == 2
         assert status['lifecycle'] == 'disabled'
         assert status['components']['daemon'] == 'stopped'
-
-    def test_config_cache_invalidates_after_failed_reload(self):
-        # A failed reload must not let a restored file reuse partially parsed values.
-        original = self.config
-        (self.root / 'original.conf').write_text(original)
-        result = self.common('''
-          load_config || exit 1
-          is_android_runtime() { echo probe >> "$FIXTURE_ROOT/probes"; return 1; }
-          load_config || exit 2
-          [ ! -e "$FIXTURE_ROOT/probes" ] || exit 3
-          printf 'MODE=userspace\nUNKNOWN=bad\n' > "$CONFIG_DIR/module.conf"
-          load_config && exit 4
-          cp "$FIXTURE_ROOT/original.conf" "$CONFIG_DIR/module.conf"
-          load_config || exit 5
-          [ "$MODE" = native ] && [ -e "$FIXTURE_ROOT/probes" ]
-        ''')
-        assert result.returncode == 0, result.stderr
+        assert status['components']['web'] == 'stopped'
 
     @pytest.mark.parametrize("shell", [
         pytest.param('/bin/sh', id="host"),
@@ -92,27 +77,21 @@ class TestRuntimeBehavior(RuntimeHarness):
                      marks=pytest.mark.skipif(not shutil.which('busybox'), reason="BusyBox ash required")),
     ])
     def test_failed_config_reload_preserves_values_and_omitted_defaults(self, shell):
-        original = self.config.replace('MODE=native\n', '').replace('CONTROL_PROXY=\n', '')
-        (self.root / 'original.conf').write_text(original)
-        self.set_config(original)
         command = [shell, 'ash'] if Path(shell).name == 'busybox' else [shell]
         result = subprocess.run(command + ['-c', '''
                   . "$BUNDLE_DIR/tailscale/scripts/common.sh"
                   is_android_runtime() { return 0; }
                   load_config || exit 1
-                  printf 'MODE=userspace\nCONTROL_PROXY=http://127.0.0.1:9999\nUNKNOWN=bad\n' > "$CONFIG_DIR/module.conf"
+                  printf 'MODE=userspace\nCONTROL_PROXY=http://127.0.0.1:9999\nUNKNOWN=bad' > "$CONFIG_DIR/module.conf"
                   load_config && exit 2
                   [ "$MODE" = native ] && [ -z "$CONTROL_PROXY" ] || exit 3
                   [ "$TS_FORCE_LINUX_BIND_TO_DEVICE" = true ] || exit 4
-                  cp "$FIXTURE_ROOT/original.conf" "$CONFIG_DIR/module.conf"
-                  load_config || exit 5
-                  [ "$MODE" = native ] && [ -z "$CONTROL_PROXY" ] || exit 6
                   printf 'MODE=userspace\nCONTROL_PROXY=http://127.0.0.1:9999\n' > "$CONFIG_DIR/module.conf"
+                  load_config || exit 5
+                  [ "$MODE" = userspace ] && [ -z "${TS_FORCE_LINUX_BIND_TO_DEVICE:-}" ] || exit 6
+                  : > "$CONFIG_DIR/module.conf"
                   load_config || exit 7
-                  [ "$MODE" = userspace ] && [ -z "${TS_FORCE_LINUX_BIND_TO_DEVICE:-}" ] || exit 8
-                  cp "$FIXTURE_ROOT/original.conf" "$CONFIG_DIR/module.conf"
-                  load_config || exit 9
-                  [ "$MODE" = native ] && [ -z "$CONTROL_PROXY" ]
+                  [ "$MODE" = native ] && [ -z "$CONTROL_PROXY" ] && [ "$TS_FORCE_LINUX_BIND_TO_DEVICE" = true ]
         '''], env=self.env, capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stderr
 
@@ -143,19 +122,13 @@ class TestRuntimeBehavior(RuntimeHarness):
             proc.stdout.close()
 
     def test_idle_processes_do_not_poll_query_or_write(self):
-        scripts = self.bundle / 'scripts'
-        scripts.mkdir()
-        (scripts / 'status-summary.sh').write_text('#!/bin/sh\necho summary >> "$FIXTURE_ROOT/summaries"\n')
-        (scripts / 'hot-finalize.sh').write_text('#!/bin/sh\necho finalize >> "$FIXTURE_ROOT/finalizations"\n')
+        self.install_controller()
+        prop = self.mod / 'module.prop'
+        metadata = prop.read_bytes()
         (self.root / 'trace-queries').touch()
-        self.start()
-        deadline = time.monotonic() + 5
-        while not (self.root / 'summaries').exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert (self.root / 'summaries').read_text() == 'summary\n'
-        # Startup permission/lock setup has completed. Record persistent changes.
-        time.sleep(0.3)
-        watched = [self.state, self.state / 'run', self.state / 'logs', self.state / 'config',
+        self.start(web_autostart=True)
+        assert prop.read_bytes() == metadata
+        watched = [prop, self.state, self.state / 'run', self.state / 'logs', self.state / 'config',
                    self.state / 'run/control.lock', self.state / 'run/lifecycle',
                    self.root / 'ip-calls', self.root / 'sets', self.root / 'status-calls']
 
@@ -167,17 +140,16 @@ class TestRuntimeBehavior(RuntimeHarness):
 
         before = snapshot()
         time.sleep(2.2)
-        assert (self.root / 'summaries').read_text() == 'summary\n'
-        assert not (self.root / 'finalizations').exists()
         assert before == snapshot()
-        for name in ['tailscaled-parent', 'web-parent', 'notify-parent']:
+        for name in ['tailscaled-parent', 'web-parent']:
             pid = (self.state / 'run' / f'{name}.pid').read_text().splitlines()[0]
             children = Path(f'/proc/{pid}/task/{pid}/children').read_text().split()
             executable = (self.state / 'run' / name.replace('-parent', '')).with_suffix('.pid').read_text().splitlines()[0]
             assert [executable] == children, 'Idle parent must only wait for its executable'
 
     def test_manager_disable_and_enable_apply_immediately(self):
-        self.start()
+        self.start(web_autostart=True)
+        assert self.status()['components']['web'] == 'running'
         (self.mod / 'disable').touch()
         deadline = time.monotonic() + 6
         while self.status()['components']['daemon'] == 'running' and time.monotonic() < deadline:
@@ -199,6 +171,10 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert self.status()['lifecycle'] == 'migration-required'
         assert self.run_command('start').returncode != 0
         assert not (self.root / 'starts').exists()
+        (self.mod / 'disable').touch()
+        disabled = self.status()
+        assert disabled['lifecycle'] == 'disabled'
+        assert 'migration-required' in {item['code'] for item in disabled['diagnostics']}
 
     def test_migration_origin_prevents_pending_fresh_defaults_rewrite(self):
         (self.state / 'tailscaled.state').write_text('IMPORTED')
@@ -220,7 +196,7 @@ class TestRuntimeBehavior(RuntimeHarness):
             proc.terminate()
             proc.wait()
 
-    def test_replaced_executable_keeps_owned_process_and_legacy_records_valid(self):
+    def test_replaced_executable_remains_owned_and_stoppable(self):
         directory = self.bin / 'replaceable'
         directory.mkdir()
         executable = directory / 'sleep'
@@ -237,10 +213,6 @@ class TestRuntimeBehavior(RuntimeHarness):
             replacement.chmod(0o755)
             replacement.replace(executable)
             assert str(Path(f'/proc/{proc.pid}/exe').readlink()).endswith(' (deleted)')
-            result = self.common(f'owned_alive "$RUN_DIR/replaced.pid" "{executable}" 30')
-            assert result.returncode == 0, result.stderr
-            # beta.1 wrote five-line records. An upgrade must still stop those.
-            record.write_text('\n'.join(record.read_text().splitlines()[:5]) + '\n')
             result = self.common(f'owned_alive "$RUN_DIR/replaced.pid" "{executable}" 30 && '
                                  f'stop_owned "$RUN_DIR/replaced.pid" "{executable}" 30')
             assert result.returncode == 0, result.stderr
@@ -250,14 +222,15 @@ class TestRuntimeBehavior(RuntimeHarness):
                 proc.terminate()
                 proc.wait(timeout=3)
 
-    def test_executable_inode_mismatch_retains_live_record(self):
+    @pytest.mark.parametrize("inode", [None, "", "0:1"], ids=["missing", "empty", "mismatch"])
+    def test_unverified_executable_inode_retains_live_record(self, inode):
         proc = subprocess.Popen(['sleep', '30'])
         try:
             result = self.common(f'write_pid "$RUN_DIR/inode.pid" {proc.pid} sleep 30')
             assert result.returncode == 0, result.stderr
             record = self.state / 'run/inode.pid'
             lines = record.read_text().splitlines()
-            lines[5] = '0:1'
+            lines[5:] = [] if inode is None else [inode]
             record.write_text('\n'.join(lines) + '\n')
             result = self.common('owned_alive "$RUN_DIR/inode.pid" sleep 30')
             assert result.returncode != 0
@@ -457,6 +430,7 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert self.status()['components']['daemon'] == 'stopped'
 
     def test_activation_inherited_lock_start_and_background_fd_close(self):
+        self.enable_web_autostart()
         result = self.common('with_control_lock "$BUNDLE_DIR/tailscale/scripts/tailscale-service" start')
         assert result.returncode == 0, result.stdout + result.stderr
         result = self.common('with_control_lock true')
@@ -481,6 +455,7 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert holders == [inotifyd]
 
     def test_background_processes_survive_callers_process_group_termination(self):
+        self.enable_web_autostart()
         ready = self.root / 'caller-ready'
         caller = subprocess.Popen(
             ['/bin/sh', '-c', '"$KST_SHELL" "$1" start || exit; : > "$2"; sleep 30',
@@ -515,7 +490,7 @@ class TestRuntimeBehavior(RuntimeHarness):
         wrapper.write_text('#!/usr/bin/env python3\nimport subprocess, sys\n'
                            'subprocess.Popen(sys.argv[1:], start_new_session=True)\n')
         wrapper.chmod(0o755)
-        self.start()
+        self.start(web_autostart=True)
         status = self.status()
         for name in ['inotifyd', 'daemon', 'web']:
             assert status['components'][name] == 'running', name
@@ -550,6 +525,7 @@ escape_app_cgroups "$$"''')
         assert not (self.state / 'run/tailscaled.sock').exists()
 
     def test_inotify_launch_timeout_prevents_runtime_start(self):
+        self.enable_web_autostart()
         launcher = self.scripts / 'tailscale-launch'
         replace_once(launcher,
             'escape_app_cgroups "$$"', 'if [ "$name" = inotifyd ]; then sleep 3; fi\nescape_app_cgroups "$$"')
@@ -674,8 +650,11 @@ case "$mode" in''')
     @pytest.mark.skipif(not shutil.which('busybox'), reason='Install BusyBox for its setsid launcher')
     def test_busybox_setsid_detaches_runtime_and_restarted_web(self):
         self.env['KST_BUSYBOX'] = busybox_for_runtime(self.root / 'busybox')
-        self.start()
+        self.start(web_autostart=True)
+        record = self.state / 'run/web.pid'
+        original = record.read_text().splitlines()[0]
         assert self.run_command('web-restart').returncode == 0
+        assert record.read_text().splitlines()[0] != original
         for name in ['inotifyd', 'tailscaled-parent', 'web-parent', 'tailscaled-log', 'web-log']:
             pid = int((self.state / 'run' / f'{name}.pid').read_text().splitlines()[0])
             assert pid == os.getsid(pid), name
@@ -695,7 +674,7 @@ case "$mode" in''')
         inherited = {key: '/data/user/0/test.manager/cache' for key in
                      ['HOME', 'TMPDIR', 'TEMP', 'TMP', 'XDG_CACHE_HOME']}
         self.env.update(inherited)
-        self.start()
+        self.start(web_autostart=True)
         for name in ['inotifyd', 'tailscaled-parent', 'web-parent']:
             pid = int((self.state / 'run' / f'{name}.pid').read_text().splitlines()[0])
             environment = dict(item.split(b'=', 1) for item in
@@ -836,7 +815,6 @@ case "$mode" in''')
         (self.root / 'android-runtime').touch()
         (self.root / 'memory-only-prefs').touch()
         self.write_status(backend='NeedsLogin', peers=False)
-        self.set_config(self.config.replace('WEB_AUTOSTART=true', 'WEB_AUTOSTART=false'))
         self.start()
         status = self.status()
         assert status['tailscale']['BackendState'] == 'NeedsLogin'
@@ -848,6 +826,7 @@ case "$mode" in''')
         assert self.status()['prefs']['NetfilterMode'] == 0
 
     def test_final_android_netfilter_failure_stops_native_and_keeps_panel_closed(self):
+        self.enable_web_autostart()
         (self.root / 'android-runtime').touch()
         (self.root / 'memory-only-prefs').touch()
         (self.root / 'netfilter-final-fail').touch()
@@ -907,7 +886,7 @@ case "$mode" in''')
         self.write_status(Peer={str(i): {'DNSName': 'node.example.ts.net.', 'Extra': 'x' * 1024}
                                 for i in range(512)})
         assert (self.root / 'status.json').stat().st_size > 524288
-        self.start()
+        self.start(web_autostart=True)
         status = self.status()
         assert status['components']['daemon'] == 'running'
         assert status['components']['web'] == 'running'
@@ -920,6 +899,7 @@ case "$mode" in''')
 
     def test_cli_timeout_and_malformed_json_are_visible(self):
         self.start()
+        self.env['KST_CLI_TIMEOUT'] = '1'
         (self.root / 'cli-hang').touch()
         started = time.monotonic()
         status = self.status()

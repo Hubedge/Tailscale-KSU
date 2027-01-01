@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
     ("1.103.99", "1.104.2", False),
     ("0.99999.99999", "1.0.0", False),
     ("", "1.104.2", False),
+    ("invalid", "1.104.2", False),
     ("1.104", "1.104.2", False),
     ("1.104.2-beta", "1.104.2", False),
     ("1.104.2.0", "1.104.2", False),
@@ -105,13 +106,12 @@ class TestEngineUpdate:
         result = self.run_shell('engine_select')
         assert result.returncode != 0
 
-    @pytest.mark.parametrize("version", ['1.2.3/../../x', '1.2.3;id', '1.2', 'latest', '1.2.3-beta'])
-    def test_version_validation_rejects_shell_and_path_syntax(self, version):
+    @pytest.mark.parametrize(("version", "valid"), [
+        ('1.2.3', True), ('v1.2.3', False), ('1.2.3/../../x', False), ('1.2.3;id', False),
+    ])
+    def test_download_requires_a_plain_release_version(self, version, valid):
         result = self.run_shell(f"engine_valid_version '{version}'")
-        assert result.returncode != 0
-
-    def test_version_validation_accepts_release_version(self):
-        assert self.run_shell("engine_valid_version '1.104.2'").returncode == 0
+        assert (result.returncode == 0) == valid, result.stderr
 
     def test_checksum_verification_detects_tampered_engine(self):
         for name in ('tailscale', 'tailscaled'):
@@ -345,15 +345,8 @@ shutil.copyfile(pathlib.Path(os.environ['ENGINE_DOWNLOAD_FIXTURE']) / source,
           engine_prepare
         ''')
 
-    def test_verified_download_stages_both_binaries_without_selecting_them(self):
-        self.download_fixture()
-        result = self.prepare_download()
-        assert result.returncode == 0, result.stderr
-        assert (self.state / 'engine-ready/bin/tailscaled').exists()
-        assert not (self.state / 'engine-current').exists()
-
     @pytest.mark.parametrize('pending', [False, True])
-    def test_preparation_prunes_obsolete_engine_unless_recovery_is_pending(self, pending):
+    def test_preparation_stages_without_activation_and_defers_cleanup_during_recovery(self, pending):
         self.download_fixture()
         obsolete = self.state / 'engines' / ('1.105.0-arm64-' + 'b' * 64)
         obsolete.mkdir(parents=True)
@@ -364,7 +357,10 @@ shutil.copyfile(pathlib.Path(os.environ['ENGINE_DOWNLOAD_FIXTURE']) / source,
         assert result.returncode == 0, result.stderr
         assert 'cleanup failed' not in result.stderr
         assert obsolete.exists() == pending
-        assert (self.state / 'engine-ready/bin/tailscaled').exists()
+        for binary in ('tailscale', 'tailscaled'):
+            assert (self.state / 'engine-ready/bin' / binary).is_file()
+        assert not (self.state / 'engine-current').exists()
+        assert not (self.state / 'engine-current').is_symlink()
 
     def test_corrupt_archive_never_becomes_staged_or_active(self):
         self.download_fixture(corrupt=True)

@@ -6,12 +6,6 @@ kst_check_stoppable() {
 
 kst_stop_generation() (
   old=$1
-  # beta.1's own process checks reject BusyBox after manager replacement.
-  # Use the new checker and the old generation's exact script/binary paths.
-  if [ ! -f "$old/tailscale/scripts/tailscale-inotify" ]; then
-    kst_runtime "$old" stop
-    exit $?
-  fi
   old_engine=$(BUNDLE_DIR="$old" engine_select && printf '%s\n' "$ENGINE_DIR") || exit 1
   handler="$old/tailscale/scripts/tailscale-inotify-handler"
   # Reject ambiguous records before revoking recovery or dismantling a
@@ -19,6 +13,7 @@ kst_stop_generation() (
   kst_check_stoppable "$INOTIFY_PID" "$handler" "$MODDIR" || exit 1
   for action in kst_check_stoppable stop_owned; do
     if [ "$action" = stop_owned ]; then printf '0\n' > "$RUN_DIR/wanted" || exit 1; fi
+    # Older releases also own a watch-ipn subscriber and its filter.
     for name in notify web tunnel tailscaled; do
       if [ "$action" = stop_owned ]; then rm -f "$RUN_DIR/$name-committed" || exit 1; fi
       "$action" "$RUN_DIR/$name-parent.pid" "$old/tailscale/scripts/tailscale-process" "$name" || exit 1
@@ -87,12 +82,25 @@ kst_switch_generation() (
   # A successful install can enable a previously stopped runtime. Rollback
   # needs the earlier intent and must still honor a newer manager disable.
   restart_on_failure=$4
-  [ "$new" != "$old" ] || exit 0
-  if [ -n "$old" ]; then
+  install_dir=${5:-}
+  if [ -n "$old" ] && [ "$new" != "$old" ]; then
     kst_stop_generation "$old" || { kst_error current-stop-failed; exit 1; }
     trap 'kst_resume_generation "$old" "$restart_on_failure"' EXIT
-    kst_pointer previous "$old" || exit 1
   fi
+  # Only ZIP installation enables a disabled module. Clear its original
+  # markers after the old listener exits, or it can queue an old controller
+  # that rewrites the new description. Keep the moved files for rollback.
+  if [ -n "$install_dir" ]; then
+    for flag in disable remove; do
+      [ -e "$MODDIR/$flag" ] || [ -L "$MODDIR/$flag" ] || continue
+      [ ! -L "$MODDIR/$flag" ] && [ "$install_dir/$flag" -ef "$MODDIR/$flag" ] || exit 1
+      mv "$MODDIR/$flag" "$install_dir/saved/$flag" || exit 1
+      [ "$install_dir/$flag" -ef "$install_dir/saved/$flag" ] || exit 1
+    done
+    module_disabled && exit 1
+  fi
+  [ "$new" != "$old" ] || exit 0
+  if [ -n "$old" ]; then kst_pointer previous "$old" || exit 1; fi
   kst_pointer current "$new" || exit 1
   if [ "$wanted" = 1 ] && ! kst_runtime "$new" start; then
     printf '%s\n' candidate-start-failed > "$TS_DIR/run/activation-failure"
@@ -144,13 +152,4 @@ kst_prepare_manager() {
   else
     kst_runtime "$existing" start
   fi
-}
-
-kst_apply_staged() {
-  [ -d "$KST_STAGED_DIR" ] || { kst_error no-staged-update; return 1; }
-  kst_require_identity_choice || return 1
-  wanted=0
-  [ "$(cat "$TS_DIR/run/wanted" 2>/dev/null)" != 1 ] || wanted=1
-  [ ! -f "$MODDIR/disable" ] && [ ! -f "$MODDIR/remove" ] || wanted=0
-  kst_activate "$KST_STAGED_DIR" "$wanted"
 }

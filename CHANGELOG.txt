@@ -1,3 +1,16 @@
+v2.1.3 (unreleased)
+
+- Use a static KernelSU description and stop running the background status
+  subscriber. Check live addresses, service health, and updates in the
+  dashboard or CLI. The KernelSU switch still controls the service immediately.
+- Install module updates through the manager. Remove the manual apply-staged
+  action and keep the pending-reboot notice. Independent engine updates remain
+  available.
+- Show migration controls only when needed and group versions in one place.
+  Keep dashboard warnings, access to recent logs, and full CLI diagnostics.
+- After starting the official panel on demand, check its listener once before
+  opening the verified loopback address.
+
 v2.1.2 (unreleased)
 
 - Keep the KernelSU switch working when an upgrade cannot stop the previous

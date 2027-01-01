@@ -14,13 +14,10 @@ STATE_FILE="$TS_DIR/tailscaled.state"
 SOCKET_FILE="$RUN_DIR/tailscaled.sock"
 TUNNEL_BIN="$BUNDLE_DIR/bin/hev-socks5-tunnel"
 SCRIPT_DIR="$BUNDLE_DIR/tailscale/scripts"
-SUPERVISOR_SCRIPT="$SCRIPT_DIR/tailscale-supervisor"
 LAUNCH_SCRIPT="$SCRIPT_DIR/tailscale-launch"
 DAEMON_SCRIPT="$SCRIPT_DIR/tailscale-daemon"
 WEB_SCRIPT="$SCRIPT_DIR/tailscale-web"
 TUNNEL_SCRIPT="$SCRIPT_DIR/tailscale-tunnel"
-NOTIFY_SCRIPT="$SCRIPT_DIR/tailscale-notify"
-SUPERVISOR_PID="$RUN_DIR/supervisor.pid"
 PROCESS_SCRIPT="$SCRIPT_DIR/tailscale-process"
 INOTIFY_SCRIPT="$SCRIPT_DIR/tailscale-inotify"
 INOTIFY_HANDLER="$SCRIPT_DIR/tailscale-inotify-handler"
@@ -29,7 +26,6 @@ KST_SERVICE_DIR=${KST_SERVICE_DIR:-/data/adb/service.d}
 DAEMON_PID="$RUN_DIR/tailscaled.pid"
 WEB_PID="$RUN_DIR/web.pid"
 TUNNEL_PID="$RUN_DIR/tunnel.pid"
-NOTIFY_PID="$RUN_DIR/notify.pid"
 KST_SHELL=${KST_SHELL:-/system/bin/sh}
 KST_BUSYBOX=${KST_BUSYBOX:-/data/adb/ksu/bin/busybox}
 KST_LOCK_TIMEOUT=${KST_LOCK_TIMEOUT:-15}
@@ -51,8 +47,6 @@ CONTROL_PROXY=
 DEVICE_HOSTNAME=
 RESTART_BACKOFF_MAX=60
 ANDROID_NATIVE=false
-LOADED_CONFIG=
-LOADED_CONFIG_TEXT=
 
 ensure_dirs() {
   mkdir -p "$TS_DIR" "$RUN_DIR" "$LOG_DIR" "$CONFIG_DIR" || return 1
@@ -191,9 +185,7 @@ parse_config() {
       RESTART_BACKOFF_MAX) valid_number "$value" 1 300 || { CONFIG_ERROR='Invalid RESTART_BACKOFF_MAX'; return 1; }; RESTART_BACKOFF_MAX=$value ;;
       *) CONFIG_ERROR='Unknown configuration key'; return 1 ;;
     esac
-  done <<EOF
-$1
-EOF
+  done
   CONFIG_VALUES="$MODE
 $TUN_NAME
 $TAILSCALE_PORT
@@ -207,20 +199,11 @@ $NETFILTER_MODE"
 }
 
 load_config() {
-  local config="$CONFIG_DIR/module.conf" line content='' android_native=false
+  local config="$CONFIG_DIR/module.conf" android_native=false CONFIG_VALUES
   CONFIG_ERROR=
   [ -f "$config" ] || config="$BUNDLE_DIR/tailscale/config/module.conf"
   [ -f "$config" ] || { CONFIG_ERROR='Configuration file is missing'; return 1; }
-  # Compare the small file using shell builtins. Unchanged reloads need neither
-  # validation subprocesses nor another Android getprop call.
-  while IFS= read -r line || [ -n "$line" ]; do
-    content="$content$line
-"
-  done < "$config"
-  [ "$LOADED_CONFIG" != "$config" ] || [ "$LOADED_CONFIG_TEXT" != "$content" ] || return 0
-  LOADED_CONFIG=
-  LOADED_CONFIG_TEXT=
-  parse_config "$content" || return 1
+  parse_config < "$config" || { CONFIG_ERROR=${CONFIG_ERROR:-'Cannot read configuration file'}; return 1; }
   # Classify native mode before committing this configuration snapshot. A
   # failed probe must not silently skip netfilter preparation during recovery.
   case "$CONFIG_VALUES" in
@@ -228,7 +211,6 @@ load_config() {
       if is_android_runtime; then
         android_native=true
       elif [ "$?" != 1 ]; then
-        unset CONFIG_VALUES
         CONFIG_ERROR='Cannot determine Android runtime for native networking'
         return 1
       fi ;;
@@ -241,7 +223,6 @@ load_config() {
   } <<EOF
 $CONFIG_VALUES
 EOF
-  unset CONFIG_VALUES
   ANDROID_NATIVE=$android_native
   # Official Linux binaries otherwise mark sockets into main, which Android
   # commonly leaves without a default route. Let upstream discover and bind
@@ -251,8 +232,6 @@ EOF
   else
     unset TS_FORCE_LINUX_BIND_TO_DEVICE
   fi
-  LOADED_CONFIG=$config
-  LOADED_CONFIG_TEXT=$content
   return 0
 }
 
@@ -322,8 +301,7 @@ pid_matches() {
       # running process has not changed: retain starttime, argv and inode checks.
       [ -n "$start" ] && [ "$actual_executable" = "$executable (deleted)" ] || return 1
     fi
-  fi
-  if [ -n "$inode" ]; then
+    [ -n "$inode" ] || return 1
     [ "$(stat -Lc '%d:%i' "/proc/$pid/exe" 2>/dev/null)" = "$inode" ] || return 1
   fi
   arguments=$(process_arguments "$pid" "$expected" "$required_arg" 2>/dev/null) || return 1
@@ -358,8 +336,7 @@ owned_alive() {
   [ -r "$file" ] || return 1
   {
     IFS= read -r pid && IFS= read -r start && IFS= read -r executable &&
-    IFS= read -r identity && IFS= read -r recorded_arg &&
-      { IFS= read -r inode || inode=; }
+    IFS= read -r identity && IFS= read -r recorded_arg && IFS= read -r inode
   } < "$file" || return 1
   case "$start" in '' | *[!0-9]*) return 1 ;; esac
   [ -n "$executable" ] && [ "$identity" = "$expected" ] && [ "$recorded_arg" = "$required" ] || return 1
@@ -503,7 +480,6 @@ launch_logged() {
   local name="$1" record="$2" identity="$3" required="$4" fifo logger_handoff child_handoff deadline filter
   shift 4
   filter="$SCRIPT_DIR/log-filter.awk"
-  [ "$name" != notify ] || filter="$SCRIPT_DIR/notify-filter.awk"
   stop_process_parent "$name" || return 1
   fifo="$RUN_DIR/$name.fifo"
   stop_owned "$record" "$identity" "$required" || return 1
@@ -573,9 +549,7 @@ remember_module_state() {
 }
 
 stop_logger() {
-  local filter="$SCRIPT_DIR/log-filter.awk"
-  [ "$1" != notify ] || filter="$SCRIPT_DIR/notify-filter.awk"
-  stop_owned "$RUN_DIR/$1-log.pid" "$filter" || return 1
+  stop_owned "$RUN_DIR/$1-log.pid" "$SCRIPT_DIR/log-filter.awk" || return 1
   rm -f "$RUN_DIR/$1.fifo"
 }
 

@@ -37,7 +37,7 @@ kst_verify_bundle() (
   ' "$root/bundle.sha256" || { kst_error invalid-bundle-manifest; exit 1; }
   for required in module.prop engine-version control.sh bin/tailscale bin/tailscaled \
     scripts/bundle-lib.sh scripts/runtime-control.sh scripts/activate-runtime.sh scripts/migrate-legacy.sh \
-    scripts/status-summary.sh scripts/hot-finalize.sh \
+    scripts/hot-finalize.sh \
     tailscale/scripts/common.sh tailscale/scripts/tailscale-service; do
     grep -q "  $required\$" "$root/bundle.sha256" || { kst_error incomplete-bundle; exit 1; }
   done
@@ -102,38 +102,6 @@ kst_pointer() {
 
 kst_runtime() { BUNDLE_DIR="$1" sh "$1/tailscale/scripts/tailscale-service" "$2" 9>&9; }
 
-# Pre-lease controllers can keep unlocked readers and unexported engine
-# selections alive. One reboot retires all such readers without guessing from
-# process names or treating an inconclusive process inspection as proof of exit.
-# Return 0 when ready, 1 for adoption deferral, 2 for invalid metadata or I/O.
-kst_cleanup_adoption() (
-  marker="$TS_DIR/run/version-cleanup-adoption-boot"
-  if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
-    legacy=0
-    for release in "$TS_DIR/releases/"*; do
-      [ -d "$release" ] && [ ! -L "$release" ] || continue
-      printf '%s\n' "${release##*/}" | grep -Eq '^[1-9][0-9]*-[0-9a-f]{64}$' || continue
-      grep -Fqx 'runtime_leases() {' "$release/tailscale/scripts/common.sh" 2>/dev/null && continue
-      legacy=1
-      break
-    done
-    [ "$legacy" = 1 ] || exit 0
-  fi
-  boot=$(cat /proc/sys/kernel/random/boot_id) || exit 2
-  printf '%s\n' "$boot" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || exit 2
-  if [ -e "$marker" ] || [ -L "$marker" ]; then
-    [ -f "$marker" ] && [ ! -L "$marker" ] || exit 2
-    adopted=$(cat "$marker") || exit 2
-    printf '%s\n' "$adopted" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' || exit 2
-    [ "$boot" != "$adopted" ]
-    exit $?
-  fi
-  temporary=$(mktemp "$TS_DIR/run/.cleanup-adoption.XXXXXX") || exit 2
-  trap 'rm -f "$temporary"' EXIT HUP INT TERM
-  printf '%s\n' "$boot" > "$temporary" && mv "$temporary" "$marker" || exit 2
-  exit 1
-)
-
 # Called only under the control lock. Validate all roots and pointers before
 # deleting anything; a pending rollback owns versions outside these pointers.
 kst_prune_versions() (
@@ -160,8 +128,6 @@ kst_prune_versions() (
     esac
   done
   caller=$(cd "$BUNDLE_DIR" && pwd -P) || exit 1
-  kst_cleanup_adoption
-  case "$?" in 0) ;; 1) exit 0 ;; *) exit 1 ;; esac
   result=0
   for root in releases engines; do
     for path in "$state/$root/"*; do

@@ -9,9 +9,14 @@ import { parseRuntimeStatus } from "./model";
 describe("parseRuntimeStatus", () => {
   it("uses a validated custom loopback panel endpoint", () => {
     expect(parseRuntimeStatus(JSON.stringify({ ...running, webListen: "127.0.0.1:9099" })).panelURL).toBe("http://127.0.0.1:9099/");
-    expect(() => parseRuntimeStatus(JSON.stringify({ ...running, webListen: "example.com:8088" }))).toThrow();
-    expect(() => parseRuntimeStatus(JSON.stringify({ ...running, webListen: "127.0.0.1:99999" }))).toThrow();
   });
+
+  it.each([undefined, null, "example.com:8088", "127.0.0.1:99999", "127.0.0.1:0", "127.0.0.1:8088@evil.invalid"])(
+    "rejects an unverified panel address %s", (webListen) => {
+      expect(() => parseRuntimeStatus(JSON.stringify({ ...running, webListen }))).toThrow();
+    },
+  );
+
   it("maps a connected native runtime", () => {
     const model = parseRuntimeStatus(JSON.stringify(running));
 

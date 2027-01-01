@@ -44,7 +44,6 @@ kst_dispatch() {
     engine-recover) engine_recover ;;
     migration-status) kst_migration_status ;;
     migrate-legacy) kst_migrate_legacy ;;
-    apply-staged) engine_recover && kst_apply_staged ;;
     boot)
       engine_recover || return 1
       if [ -f "$MODDIR/disable" ] || [ -f "$MODDIR/remove" ]; then
@@ -92,11 +91,7 @@ kst_command() {
   result=$?
   case "$1:$result" in boot:0|engine-recover:0) kst_cleanup_versions ;; esac
   case "$1" in
-    boot|start|enable|stop|disable|restart|toggle|apply-staged|migrate-legacy|engine-apply|engine-recover|web-restart|web-stop|module-event|inotify-refresh)
-      sh "$BUNDLE_DIR/scripts/status-summary.sh" >/dev/null 2>&1 || true ;;
-  esac
-  case "$1" in
-    boot|start|enable|restart|apply-staged)
+    boot|start|enable|restart)
       sh "$BUNDLE_DIR/scripts/hot-finalize.sh" >/dev/null 2>&1 || true ;;
   esac
   return "$result"
