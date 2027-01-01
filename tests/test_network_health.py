@@ -105,3 +105,15 @@ def test_native_route_query_failure_does_not_imply_missing_route(runtime):
     runtime.start()
     (runtime.root / "route-query-failed").touch()
     assert_degraded(runtime, "unknown", "native-route-query")
+
+
+def test_native_route_inspection_distinguishes_unreadable_peers_from_no_peers(runtime):
+    runtime.start()
+    (runtime.root / "routes").write_text("100.100.1.2 dev foreign0\n")
+    assert_degraded(runtime, "stopped", "native-route-missing")
+    runtime.write_status(Peer={"peer": {"TailscaleIPs": "100.100.1.2"}})
+    assert_degraded(runtime, "unknown", "native-peer-query")
+    runtime.write_status(peers=False)
+    assert runtime.status()["components"]["dataPlane"] == "running"
+    runtime.write_status(Peer=None)
+    assert runtime.status()["components"]["dataPlane"] == "running"

@@ -300,13 +300,15 @@ exit {code}
         assert result.returncode == 0, result.stderr
         assert 'start' not in (self.state / 'calls').read_text()
 
-    def download_fixture(self, corrupt=False, symlink=False):
+    def download_fixture(self, corrupt=False, symlink=False, failed_probe=None):
         download = self.root / 'download'
         download.mkdir()
         archive = download / 'archive'
         with tarfile.open(archive, 'w:gz') as tar:
             for name in ('tailscale', 'tailscaled'):
-                data = b'#!/bin/sh\nprintf "1.106.0\\n"\n'
+                data = b'#!/bin/sh\necho "$1" >> "$TS_DIR/probes"\nprintf "1.106.0\\n"\n'
+                if name == failed_probe:
+                    data += b'exit 19\n'
                 member = tarfile.TarInfo(f'tailscale_1.106.0_arm64/{name}')
                 member.size = len(data)
                 if symlink and name == 'tailscaled':
@@ -359,6 +361,7 @@ shutil.copyfile(pathlib.Path(os.environ['ENGINE_DOWNLOAD_FIXTURE']) / source,
         assert obsolete.exists() == pending
         for binary in ('tailscale', 'tailscaled'):
             assert (self.state / 'engine-ready/bin' / binary).is_file()
+        assert (self.state / 'probes').read_text().splitlines() == ['version', '--version']
         assert not (self.state / 'engine-current').exists()
         assert not (self.state / 'engine-current').is_symlink()
 
@@ -369,8 +372,16 @@ shutil.copyfile(pathlib.Path(os.environ['ENGINE_DOWNLOAD_FIXTURE']) / source,
         assert not (self.state / 'engine-ready').exists()
         assert not (self.state / 'engine-current').exists()
 
+    @pytest.mark.parametrize('binary', ['tailscale', 'tailscaled'])
+    def test_version_output_from_failed_probe_cannot_stage_engine(self, binary):
+        self.download_fixture(failed_probe=binary)
+        result = self.prepare_download()
+        assert result.returncode != 0
+        assert not (self.state / 'engine-ready').is_symlink()
+
     def test_symlink_archive_member_is_rejected(self):
         self.download_fixture(symlink=True)
         result = self.prepare_download()
         assert result.returncode != 0
+        assert not (self.state / 'probes').exists()
         assert not (self.state / 'engine-ready').exists()

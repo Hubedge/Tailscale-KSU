@@ -131,12 +131,7 @@ status_json() {
       diagnostic prefs-unavailable warning 'Tailscale preferences timed out, failed, or contained malformed JSON'
     fi
     if [ "$tailscale_status" != null ] && [ "$config_ok" = 1 ]; then
-      if [ "$MODE" = native ] && [ "$peers_omitted" = true ]; then
-        DATA_PLANE=unknown
-      else
-        data_plane_health "$tailscale_status" || true
-      fi
-      android_login_diagnostics "$tailscale_status"
+      data_plane_health "$tailscale_status" "$peers_omitted" || true
       health=$(printf '%s' "$tailscale_status" | json_read health)
       [ -z "$health" ] || diagnostic upstream-health warning 'Tailscale reports health warnings; see tailscale.Health'
     else DATA_PLANE=unknown
@@ -147,16 +142,17 @@ status_json() {
         if [ "$NETFILTER_MODE" = off ] && [ "$netfilter" != 0 ]; then
           diagnostic netfilter-conflict warning 'Native netfilter mode differs from the configured off setting; restart the runtime to reapply it'
         fi
-        if [ "$NETFILTER_MODE" = off ] && printf '%s' "$tailscale_prefs" | json_read warnings | grep -qx advertised; then
-          diagnostic netfilter-forwarding-unmanaged warning 'Netfilter is off: advertised subnet or exit routes require separately managed forwarding and NAT'
-        fi
       fi
       for warning in $(printf '%s' "$tailscale_prefs" | json_read warnings); do
         case "$warning" in
           dns) diagnostic dns-accepted warning 'Effective preferences accept Tailscale DNS settings' ;;
           routes) diagnostic routes-accepted warning 'Effective preferences accept advertised subnet routes' ;;
           exit) diagnostic exit-node-configured warning 'Effective preferences select an exit node' ;;
-          advertised) diagnostic routes-advertised warning 'Effective preferences advertise routes' ;;
+          advertised)
+            if [ "$ANDROID_NATIVE" = true ] && [ "$NETFILTER_MODE" = off ]; then
+              diagnostic netfilter-forwarding-unmanaged warning 'Netfilter is off: advertised subnet or exit routes require separately managed forwarding and NAT'
+            fi
+            diagnostic routes-advertised warning 'Effective preferences advertise routes' ;;
         esac
       done
     fi

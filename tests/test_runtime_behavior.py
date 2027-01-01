@@ -55,6 +55,16 @@ class TestRuntimeBehavior(RuntimeHarness):
         assert not sentinel.exists()
         assert result.returncode != 0
 
+    @pytest.mark.parametrize("setting", [
+        "WEB_LISTEN=127.0.0.1:abc:8088",
+        "SOCKS_LISTEN=127.0.0.1::1055",
+        "CONTROL_PROXY=http://127.0.0.1:8080@example.invalid:9090",
+    ])
+    def test_loopback_port_must_match_the_entire_suffix(self, setting):
+        self.set_config(setting + "\n")
+        result = self.common('load_config')
+        assert result.returncode != 0
+
     def test_stop_and_disable_work_with_invalid_configuration(self):
         self.start(web_autostart=True)
         assert self.status()['components']['web'] == 'running'

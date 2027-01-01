@@ -32,7 +32,7 @@ engine_check() (
 )
 
 engine_prepare() (
-  local version arch work archive expected actual member listing binary reported target
+  local version arch work archive expected actual member listing binary option target
   version=$(cat "$TS_DIR/engine-offer") || exit 1
   engine_valid_version "$version" || exit 1
   case "$(uname -m)" in aarch64|arm64) arch=arm64 ;; armv7*|armv8l|arm) arch=arm ;; *) echo 'Unsupported engine architecture' >&2; exit 1 ;; esac
@@ -56,17 +56,19 @@ engine_prepare() (
     case "$listing" in -*) ;; *) echo 'Archive member is not a regular file' >&2; exit 1 ;; esac
     (ulimit -f 131072; tar -xOzf "$work/archive" "$member" > "$work/bin/$binary") || exit 1
     chmod 0700 "$work/bin/$binary" || exit 1
-    if [ "$binary" = tailscale ]; then
-      reported=$(bounded 5 "$work/bin/$binary" version | head -n 1)
-    else
-      reported=$(bounded 5 "$work/bin/$binary" --version | head -n 1)
-    fi
-    [ "$reported" = "$version" ] || { echo 'Downloaded engine version mismatch' >&2; exit 1; }
   done
-  printf '%s\n' "$version" > "$work/engine-version"
+  printf '%s\n' "$version" > "$work/engine-version" || exit 1
   (cd "$work" && sha256sum bin/tailscale bin/tailscaled engine-version > engine.sha256) || exit 1
   engine_verify "$work" || exit 1
-  rm -f "$work/archive" "$work/checksum"
+  # Check both files before executing either. A pipeline would hide a failed probe.
+  for binary in tailscale tailscaled; do
+    option=version
+    [ "$binary" = tailscale ] || option=--version
+    (ulimit -f 128 && bounded 5 "$work/bin/$binary" "$option" > "$work/reported") &&
+      [ "$(head -n 1 "$work/reported")" = "$version" ] ||
+      { echo 'Downloaded engine version check failed' >&2; exit 1; }
+  done
+  rm -f "$work/archive" "$work/checksum" "$work/reported" || exit 1
   target="$TS_DIR/engines/$version-$arch-$expected"
   if [ -e "$target" ]; then engine_verify "$target" || exit 1
   else mv "$work" "$target" || exit 1; fi

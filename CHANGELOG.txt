@@ -4,6 +4,9 @@ v2.1.6 (unreleased)
   Keep the pending package if startup fails or rolls back to another version.
 - Refresh the dashboard after Enable, Disable or Restart reports an error.
   If the refresh fails, the dashboard identifies the last known state.
+- Report unknown native network health when route checks lack usable peer
+  addresses. Reject malformed loopback ports in listener and proxy settings.
+- Reject engine downloads if either executable fails its version check.
 
 v2.1.5 (unreleased)
 

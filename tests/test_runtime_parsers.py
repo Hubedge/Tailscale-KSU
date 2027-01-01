@@ -29,6 +29,26 @@ def test_json_parser_handles_scalars_and_arrays(awk):
     assert result.stdout.strip() == "Running"
 
 
+@pytest.mark.parametrize(("payload", "valid"), [
+    ({"Peer": None}, True),
+    ({"Peer": {}}, True),
+    ({"Peer": {"peer": {"TailscaleIPs": []}}}, True),
+    ({}, False),
+    ({"Peer": "unexpected"}, False),
+    ({"Peer": {"peer": None}}, False),
+    ({"Peer": {"peer": {}}}, False),
+    ({"Peer": {"peer": {"TailscaleIPs": ["100.100.1.2", "invalid"]}}}, False),
+])
+def test_peer_address_extraction_distinguishes_empty_from_incomplete(awk, payload, valid):
+    result = subprocess.run(
+        awk + ["-v", "action=peer-ips", "-f", str(SCRIPTS / "json.awk")],
+        input=json.dumps(payload), text=True, capture_output=True,
+    )
+    assert (result.returncode == 0) == valid
+    if valid:
+        assert result.stdout == ""
+
+
 @pytest.mark.parametrize("persistent", ["0", "1"])
 def test_log_writer_has_a_real_disk_limit(tmp_path, awk, persistent):
     target = tmp_path / "fixture.log"

@@ -55,25 +55,17 @@ ensure_dirs() {
 
 flock_command() {
   # Android mksh closes exec-created descriptors unless each external call keeps them.
-  if [ -x "$KST_BUSYBOX" ]; then
-    case "$2" in
-      4) "$KST_BUSYBOX" flock "$@" 4>&4 ;;
-      5) "$KST_BUSYBOX" flock "$@" 5>&5 ;;
-      6) "$KST_BUSYBOX" flock "$@" 6>&6 ;;
-      8) "$KST_BUSYBOX" flock "$@" 8>&8 ;;
-      9) "$KST_BUSYBOX" flock "$@" 9>&9 ;;
-      *) return 2 ;;
-    esac
-  else
-    case "$2" in
-      4) flock "$@" 4>&4 ;;
-      5) flock "$@" 5>&5 ;;
-      6) flock "$@" 6>&6 ;;
-      8) flock "$@" 8>&8 ;;
-      9) flock "$@" 9>&9 ;;
-      *) return 2 ;;
-    esac
-  fi
+  local fd="$2"
+  set -- flock "$@"
+  if [ -x "$KST_BUSYBOX" ]; then set -- "$KST_BUSYBOX" "$@"; fi
+  case "$fd" in
+    4) "$@" 4>&4 ;;
+    5) "$@" 5>&5 ;;
+    6) "$@" 6>&6 ;;
+    8) "$@" 8>&8 ;;
+    9) "$@" 9>&9 ;;
+    *) return 2 ;;
+  esac
 }
 
 # Directory leases survive partial deletion without adding files to a bundle.
@@ -148,7 +140,7 @@ valid_number() {
 }
 
 valid_loopback() {
-  case "$1" in 127.0.0.1:*) valid_number "${1##*:}" 1 65535 ;; *) return 1 ;; esac
+  case "$1" in 127.0.0.1:*) valid_number "${1#*:}" 1 65535 ;; *) return 1 ;; esac
 }
 
 parse_config() {
@@ -455,23 +447,27 @@ spawn_background() {
   LAUNCHED_HANDOFF=$handoff
 }
 
-record_background() {
-  local handoff="$1" record="$2" identity="$3" required="${4:-}" pid start arguments count=0
-  { IFS= read -r pid && IFS= read -r start; } < "$handoff/owner" || return 1
-  # The launcher's argv includes the eventual command. Do not record its shell
-  # executable as the daemon's identity before exec (or while opening a FIFO).
+# A launcher's argv can include the eventual command while it waits on a FIFO.
+# Wait for the old argv to disappear before write_pid verifies the new identity.
+wait_for_exec() {
+  local arguments count=0
   while [ "$count" -lt 20 ]; do
-    arguments=$(process_arguments "$pid" "$LAUNCH_SCRIPT" "$handoff" 2>/dev/null) || break
-    if [ "$arguments" != '1 1' ]; then
-      if write_pid "$record" "$pid" "$identity" "$required" "$start"; then
-        rm -rf "$handoff"
-        return 0
-      fi
-      break
-    fi
+    arguments=$(process_arguments "$@" 2>/dev/null) || return 1
+    [ "$arguments" = '1 1' ] || return 0
     sleep 0.05
     count=$((count + 1))
   done
+  return 1
+}
+
+record_background() {
+  local handoff="$1" record="$2" identity="$3" required="${4:-}" pid start
+  { IFS= read -r pid && IFS= read -r start; } < "$handoff/owner" || return 1
+  if wait_for_exec "$pid" "$LAUNCH_SCRIPT" "$handoff" &&
+    write_pid "$record" "$pid" "$identity" "$required" "$start"; then
+    rm -rf "$handoff"
+    return 0
+  fi
   cancel_background "$handoff"
   return 1
 }
@@ -705,10 +701,7 @@ is_android_runtime() {
 }
 
 android_login_diagnostics() {
-  local status="$1" backend
   [ "$ANDROID_NATIVE" = true ] || return 0
-  backend=$(printf '%s' "$status" | json_read backend) || return 0
-  case "$backend" in NeedsLogin | NeedsMachineAuth) ;; *) return 0 ;; esac
 
   if [ -f "$LOG_DIR/tailscaled.log" ] && tail -c 32768 "$LOG_DIR/tailscaled.log" 2>/dev/null |
       grep -F 'on [::1]:53' >/dev/null 2>&1; then
@@ -723,8 +716,8 @@ backend_running() {
   DATA_PLANE=unknown
   backend=$(printf '%s' "$1" | json_read backend) || return 1
   case "$backend" in
-    NeedsLogin) diagnostic login-required info 'Tailscale login is required'; return 1 ;;
-    NeedsMachineAuth) diagnostic approval-required info 'Device approval is required'; return 1 ;;
+    NeedsLogin) diagnostic login-required info 'Tailscale login is required'; android_login_diagnostics; return 1 ;;
+    NeedsMachineAuth) diagnostic approval-required info 'Device approval is required'; android_login_diagnostics; return 1 ;;
     NoState | Starting) diagnostic backend-starting info 'Tailscale is starting'; return 1 ;;
     Stopped) diagnostic backend-stopped info 'Tailscale is stopped'; return 1 ;;
     Running) ;;
@@ -733,8 +726,8 @@ backend_running() {
 }
 
 native_health() {
-  local status="$1" addresses own_ips address peers peer route deadline
-  backend_running "$status" || return 1
+  local status="$1" peers_omitted="${2:-false}" addresses own_ips address peers peer route deadline
+  [ "$peers_omitted" = false ] || return 1
   DATA_PLANE=stopped
   if ! bounded 1 ip link show dev "$TUN_NAME" >/dev/null 2>&1; then
     diagnostic native-interface-missing error 'Native Tailscale interface is missing'; return 1
@@ -742,19 +735,21 @@ native_health() {
   addresses=$(bounded 1 ip -o address show dev "$TUN_NAME" 2>/dev/null) || {
     DATA_PLANE=unknown; diagnostic native-address-query warning 'Native address query failed'; return 1;
   }
-  own_ips=$(printf '%s' "$status" | json_read ips)
+  own_ips=$(printf '%s' "$status" | json_read ips) || {
+    DATA_PLANE=unknown; diagnostic native-address-query warning 'Cannot read assigned Tailscale addresses'; return 1
+  }
   [ -n "$own_ips" ] || { diagnostic native-address-missing error 'Backend has no assigned Tailscale address'; return 1; }
   for address in $own_ips; do
-    case "$address" in *[!0-9a-fA-F:.]*) return 1 ;; esac
     # shellcheck disable=SC2016
     printf '%s\n' "$addresses" | awk_command -v expected="$address" '{for(i=1;i<=NF;i++) if(index($i,expected "/")==1) found=1} END {exit !found}' || {
       diagnostic native-address-missing error 'An assigned Tailscale address is missing from the native interface'; return 1;
     }
   done
-  peers=$(printf '%s' "$status" | json_read peer-ips)
+  peers=$(printf '%s' "$status" | json_read peer-ips) || {
+    DATA_PLANE=unknown; diagnostic native-peer-query warning 'Cannot read peer addresses for route inspection'; return 1
+  }
   deadline=$(($(date +%s) + KST_CLI_TIMEOUT))
   for peer in $peers; do
-    case "$peer" in *[!0-9a-fA-F:.]* | '') continue ;; esac
     if [ "$(date +%s)" -ge "$deadline" ]; then
       DATA_PLANE=unknown; diagnostic native-route-timeout warning 'Peer route inspection exceeded its time budget'; return 1
     fi
@@ -805,8 +800,8 @@ userspace_route_ready() {
 }
 
 data_plane_health() {
-  if [ "$MODE" = native ]; then native_health "$1"; return $?; fi
   backend_running "$1" || return 1
+  if [ "$MODE" = native ]; then native_health "$@"; return $?; fi
   if ! userspace_helper_ready; then
     if record_process_gone "$TUNNEL_PID"; then DATA_PLANE=stopped; fi
     diagnostic userspace-not-ready warning 'Cannot confirm userspace helper, interface, or SOCKS listener readiness'

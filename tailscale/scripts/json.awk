@@ -78,10 +78,11 @@ function emit(id,context,    i,k,out,child,allowed,sep) {
     return out (type[id]=="{" ? "}" : "]")
 }
 function ips(id,    i,s) {
-    if(type[id]!="[") return
+    if(type[id]!="[") fail()
     for(i=first[id];i;i=nextnode[i]) {
         s=substr(value[i],2,length(value[i])-2)
-        if(type[i]=="string" && s ~ /^[0-9a-fA-F:.]+$/) print s
+        if(type[i]!="string" || s !~ /^[0-9a-fA-F:.]+$/ || s !~ /[.:]/) fail()
+        print s
     }
 }
 { input=input $0 "\n"; if(length(input)>524288) fail() }
@@ -98,6 +99,8 @@ END {
     } else if(action=="ips") ips(member(root,"TailscaleIPs"))
     else if(action=="peer-ips") {
         peers=member(root,"Peer")
+        # With no peers, the full status can contain a nil Go map.
+        if(type[peers]!="{" && value[peers]!="null") fail()
         for(peer=first[peers];peer;peer=nextnode[peer]) ips(member(peer,"TailscaleIPs"))
     } else if(action=="hostname") {
         id=member(root,"Hostname"); if(type[id]=="string") print substr(value[id],2,length(value[id])-2)
